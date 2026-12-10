@@ -22,10 +22,14 @@ import {
 import { DroneStatusBadge, OrderStatusBadge } from "@/components/StatusBadge";
 import { RechargeDroneButton } from "@/components/RechargeDroneButton";
 import { WeatherWidget } from "@/components/WeatherWidget";
+import { FcStatus } from "@/components/FcStatus";
 import type { Drone, Order } from "@/types/database";
 
 function BatteryBar({ value }: { value: number | null }) {
-  const pct = value ?? 0;
+  if (value == null) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
+  const pct = value;
   return (
     <div className="flex items-center gap-2">
       <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200">
@@ -46,6 +50,7 @@ export default async function DashboardPage() {
   const supabase = await createClient();
   const hospitalId = ctx.hospital.id;
 
+  const now = new Date().getTime(); // render time, for "flight controller live"
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -224,6 +229,7 @@ export default async function DashboardPage() {
                 </CardHeader>
                 <CardContent className="space-y-2">
                   <BatteryBar value={drone.battery_pct} />
+                  <FcStatus drone={drone} now={now} />
                   <p className="text-xs text-muted-foreground">
                     {drone.last_seen
                       ? `Last seen ${formatDistanceToNow(new Date(drone.last_seen), { addSuffix: true })}`

@@ -12,11 +12,12 @@ Usage:
                                              # between missions: LiveKit camera + dashboard "Test servo"
   python3 bridge.py <orderId>                # fly one order by hand
   python3 bridge.py <orderId> --connect udpin:0.0.0.0:14550 --no-box  # ArduPilot SITL on a laptop
+  MAVLINK_CONNECT=tcp:<pc-ip>:5762 in ~/drone.env   # real Pi + Mission Planner SITL on a PC (no props, no FC)
   python3 bridge.py --door-test              # bench: latch cycle + camera frame (props OFF)
   python3 bridge.py --selftest
 Live door camera: on the dashboard via LiveKit (LIVEKIT_* in ~/drone.env); same Wi-Fi: http://<pi-ip>:8000/
 """
-import argparse, http.server, io, json, math, os, socket, subprocess, sys, threading, time, urllib.request
+import argparse, http.server, io, json, math, os, socket, subprocess, sys, threading, time, urllib.error, urllib.request
 
 from pymavlink import mavutil
 
@@ -63,7 +64,7 @@ KNOWN_SIZE_M = {  # label: (real metres, "h" = measure box height, "w" = width f
 
 # --- Payload box v2 (payload-box/v2/README.md, Wiring) ---
 SERVO_GPIO = 17  # servo signal = pin 11
-LOCKED_DEG, UNLOCKED_DEG = 90, 180  # bench 2026-11-02: horn sits locked at 90; unlock = same quarter turn as the design
+LOCKED_DEG, UNLOCKED_DEG = 180, 90  # checked on the real latch 2026-12-10: 90 = open, 180 = closed
 SERVO_MIN_PULSE, SERVO_MAX_PULSE = 0.0005, 0.0025  # SG90/MG90S-ish: trim until the bar sits straight down at 0
 
 # --- Door camera (Pi Camera Rev 1.3 in the door, mounted upside down) ---
@@ -89,6 +90,12 @@ LIVEKIT_ROOM = f"drone-{DRONE_ID or 'test'}"
 SERVO_COMMANDS = ("servo_open", "servo_close", "servo_test")
 WATCH_TICK_S = 0.5              # --watch checks for servo commands this often (dashboard waits for the reply)
 WATCH_ORDERS_S = 3              # ... and for dispatched orders / sends the heartbeat this often
+# Flight controller status on the dashboard (battery, GPS, mode), read all the time, not only in missions
+FC_FRESH_S = 5                  # older than this = the FC went quiet: stop sending its values
+FC_RETRY_S = 10                 # --watch: retry the FC link this often when it is unplugged or off
+# drones columns added by supabase/add_drone_fc_status.sql (the Pi falls back to the old ones without them)
+FC_COLUMNS = ("battery_voltage", "battery_current", "gps_fix", "gps_sats", "flight_mode", "armed",
+              "heading_deg", "speed_ms", "fc_seen_at")
 
 
 def log(*a):
@@ -119,6 +126,108 @@ def safe_db(*a):
         return db(*a)
     except Exception as e:
         log("supabase error (continuing):", e)
+
+
+_fc_columns = [True]  # False once Supabase said the FC_COLUMNS don't exist yet
+
+
+def patch_drone(fields):
+    """Update this drone's row. Never raises: the hotspot drops, and the SQL may not be run yet."""
+    if not DRONE_ID:
+        return
+    if not _fc_columns[0]:
+        fields = {k: v for k, v in fields.items() if k not in FC_COLUMNS}
+    try:
+        db("PATCH", f"drones?id=eq.{DRONE_ID}", fields)
+    except urllib.error.HTTPError as e:
+        if e.code == 400 and _fc_columns[0] and any(k in fields for k in FC_COLUMNS):
+            _fc_columns[0] = False
+            log("drones table has no flight-controller columns: run supabase/add_drone_fc_status.sql")
+            patch_drone(fields)
+        else:
+            log("supabase error (continuing):", e)
+    except Exception as e:
+        log("supabase error (continuing):", e)
+
+
+def read_fc(m, msg, s):
+    """Fold one MAVLink message from the flight controller into s (its latest values)."""
+    s["fc_t"] = time.time()
+    t = msg.get_type()
+    if t == "GLOBAL_POSITION_INT":
+        s.update(lat=msg.lat / 1e7, lon=msg.lon / 1e7, alt=msg.relative_alt / 1000,
+                 heading=msg.hdg / 100 if msg.hdg != 65535 else None)
+    elif t == "VFR_HUD":
+        s["speed"] = msg.groundspeed
+    elif t == "SYS_STATUS":
+        s["battery"] = msg.battery_remaining  # -1 = FC battery monitor not set up (BATT_MONITOR)
+        s["volts"] = msg.voltage_battery / 1000 if msg.voltage_battery not in (0, 65535) else None
+        s["amps"] = msg.current_battery / 100 if msg.current_battery >= 0 else None  # -1 = no current sensor
+    elif t == "GPS_RAW_INT":
+        s["fix"] = msg.fix_type  # 0-1 no fix, 2 = 2D, 3 = 3D, 4+ = DGPS/RTK
+        s["sats"] = msg.satellites_visible if msg.satellites_visible != 255 else None
+    elif t == "DISTANCE_SENSOR" and msg.orientation == 0:  # 0 = facing forward
+        s["obstacle_m"], s["obstacle_t"] = msg.current_distance / 100, time.time()
+    elif t == "HEARTBEAT" and msg.get_srcComponent() == 1:
+        s["mode"] = m.flightmode
+        s["armed"] = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+
+
+def fc_fields(s):
+    """drones-row values from the flight controller's latest state; {} if it has gone quiet."""
+    if time.time() - s.get("fc_t", 0) > FC_FRESH_S:
+        return {}
+    r = lambda k, n: round(s[k], n) if s.get(k) is not None else None
+    f = {"battery_pct": s["battery"] if s.get("battery", -1) >= 0 else None,
+         "battery_voltage": r("volts", 2), "battery_current": r("amps", 1),
+         "gps_fix": s.get("fix"), "gps_sats": s.get("sats"), "flight_mode": s.get("mode"),
+         "armed": s.get("armed"), "heading_deg": r("heading", 0), "speed_ms": r("speed", 1),
+         "fc_seen_at": now_iso()}
+    if s.get("fix", 0) >= 3 and "lat" in s:  # without a 3D fix the position is 0,0 or stale
+        f.update(current_lat=s["lat"], current_lng=s["lon"], current_alt=r("alt", 1))
+    return f
+
+
+class FcLink:
+    """--watch between missions: keep reading the flight controller so the dashboard shows the real
+    battery, GPS and mode. Closed while a mission runs: the serial port can only have one user."""
+    def __init__(self, connect, baud):
+        self.s, self._stop = {}, threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(connect, baud), daemon=True)
+        self._thread.start()
+
+    def _run(self, connect, baud):
+        quiet_logged = False
+        while not self._stop.is_set():
+            m = None
+            try:
+                m = mavutil.mavlink_connection(connect, baud=baud)
+                if not m.wait_heartbeat(timeout=10):
+                    raise TimeoutError("no heartbeat")
+                self.s["fc_t"] = time.time()
+                log("flight controller connected:", connect, "(battery, GPS and mode go to the dashboard)")
+                quiet_logged = False
+                m.mav.request_data_stream_send(m.target_system, m.target_component,
+                                               mavutil.mavlink.MAV_DATA_STREAM_ALL, 2, 1)
+                while not self._stop.is_set():
+                    msg = m.recv_match(blocking=True, timeout=0.5)
+                    if msg and msg.get_srcSystem() == m.target_system:
+                        read_fc(m, msg, self.s)
+                    if time.time() - self.s["fc_t"] > 10:
+                        raise TimeoutError("flight controller went quiet")
+            except Exception as e:
+                if not quiet_logged:
+                    log(f"flight controller not connected (retrying every {FC_RETRY_S} s):", e)
+                    quiet_logged = True
+            finally:
+                if m:
+                    m.close()
+            self._stop.wait(FC_RETRY_S)
+
+    def close(self):
+        """Stop and free the port (waits for a connect attempt in progress, up to ~10 s)."""
+        self._stop.set()
+        self._thread.join(timeout=15)
 
 
 def upload_photo(name, jpeg):
@@ -460,6 +569,7 @@ def watch(a):
         log("WARNING: no DRONE_ID, so no heartbeat, LiveKit camera or dashboard servo test")
     # Between missions the watcher owns the camera, so the dashboard can watch it; a mission takes it over.
     frames, cam_tried = start_camera(), time.time()
+    fc = FcLink(a.connect, a.baud)  # live battery / GPS / mode on the dashboard between missions
     last_orders = 0.0
     while True:
         time.sleep(WATCH_TICK_S)
@@ -469,7 +579,7 @@ def watch(a):
         last_orders = time.time()
         if frames is None and time.time() - cam_tried > CAMERA_RETRY_S:
             frames, cam_tried = start_camera(), time.time()
-        heartbeat()
+        heartbeat(fc.s if fc else {})
         for r in safe_db("GET", q) or []:
             oid = str(r["id"])
             if oid in tried:
@@ -479,10 +589,14 @@ def watch(a):
             if frames:
                 stop_camera(frames)  # the mission needs the camera for obstacle detection
                 frames, cam_tried = None, 0.0  # reopen right after the mission
+            if fc:
+                fc.close()  # the mission opens the flight controller itself
+                fc = None
             # one process per mission: a crash in one flight can't take the watcher down
             rc = subprocess.run([sys.executable, os.path.abspath(__file__), oid, "--connect", a.connect,
                                  "--baud", str(a.baud)] + (["--no-box"] if a.no_box else [])).returncode
             log("=== mission", oid, "ended, exit code", rc)
+            fc = FcLink(a.connect, a.baud)
             break
 
 
@@ -490,10 +604,9 @@ def now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def heartbeat():
-    """Tell the dashboard this drone is online."""
-    if DRONE_ID:
-        safe_db("PATCH", f"drones?id=eq.{DRONE_ID}", {"last_seen": now_iso()})
+def heartbeat(fc_state):
+    """Tell the dashboard this drone is online, with the flight controller's battery, GPS and mode."""
+    patch_drone({**fc_fields(fc_state), "last_seen": now_iso()})
 
 
 def servo_commands(a):
@@ -532,7 +645,9 @@ def door_test():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("order_id", nargs="?")
-    ap.add_argument("--connect", default="/dev/ttyAMA0")  # Pi UART0, GPIO 14/15 via the JST plug
+    # Default: Pi UART0 (GPIO 14/15 via the JST plug). MAVLINK_CONNECT in ~/drone.env overrides it,
+    # e.g. tcp:192.168.1.20:5762 to fly Mission Planner's SITL with the real Pi, camera and latch.
+    ap.add_argument("--connect", default=os.environ.get("MAVLINK_CONNECT", "").strip() or "/dev/ttyAMA0")
     ap.add_argument("--baud", type=int, default=57600)
     ap.add_argument("--no-box", action="store_true", help="fake the servo (SITL on a laptop)")
     ap.add_argument("--selftest", action="store_true")
@@ -557,6 +672,22 @@ def main():
         assert run_servo_command(b, "servo_open") == f"unlocked ({UNLOCKED_DEG} deg)"
         assert run_servo_command(b, "servo_test", wait=lambda _: None).endswith(f"locked ({LOCKED_DEG} deg)")
         b.close()
+        class Msg:  # stand-in for pymavlink messages
+            def __init__(self, t, **kw):
+                self.__dict__.update(kw, t=t)
+            def get_type(self):
+                return self.t
+        fs = {}
+        read_fc(None, Msg("SYS_STATUS", battery_remaining=76, voltage_battery=24310, current_battery=152), fs)
+        read_fc(None, Msg("GPS_RAW_INT", fix_type=3, satellites_visible=11), fs)
+        read_fc(None, Msg("GLOBAL_POSITION_INT", lat=235803010, lon=584328460, relative_alt=1500, hdg=9000), fs)
+        f = fc_fields(fs)
+        assert (f["battery_pct"], f["battery_voltage"], f["battery_current"]) == (76, 24.31, 1.5)
+        assert (f["gps_fix"], f["gps_sats"], f["heading_deg"], f["current_alt"]) == (3, 11, 90, 1.5)
+        read_fc(None, Msg("SYS_STATUS", battery_remaining=-1, voltage_battery=65535, current_battery=-1), fs)
+        assert fc_fields(fs)["battery_pct"] is None and fc_fields(fs)["battery_voltage"] is None
+        fs["fc_t"] -= FC_FRESH_S + 1
+        assert fc_fields(fs) == {}  # quiet FC: send nothing rather than old values
         return print("selftest ok")
     if a.door_test:
         return door_test()
@@ -571,9 +702,11 @@ def main():
 
     oid = a.order_id
     set_status = lambda st: (log("status ->", st), safe_db("PATCH", f"{ORDERS_TABLE}?id=eq.{oid}", {"status": st}))
+    # The drone's badge on the dashboard, as the old simulator (scripts/mock-drone.ts) set it
+    drone_status = lambda st: DRONE_ID and safe_db("PATCH", f"drones?id=eq.{DRONE_ID}", {"status": st})
     order = db("GET", f"{ORDERS_TABLE}?id=eq.{oid}&select=*")[0]
     dest = (float(order[DROPOFF_LAT]), float(order[DROPOFF_LNG]))
-    log("order", oid, "dropoff", dest)
+    log("order", oid, "dropoff", dest, "| flight controller:", a.connect)
 
     m = mavutil.mavlink_connection(a.connect, baud=a.baud)
     if not m.wait_heartbeat(timeout=30):
@@ -610,21 +743,7 @@ def main():
             msg = m.recv_match(blocking=True, timeout=min(left, 0.1))
             if not msg or msg.get_srcSystem() != m.target_system:
                 continue
-            t = msg.get_type()
-            if t == "GLOBAL_POSITION_INT":
-                s.update(lat=msg.lat / 1e7, lon=msg.lon / 1e7, alt=msg.relative_alt / 1000,
-                         heading=msg.hdg / 100 if msg.hdg != 65535 else None)
-            elif t == "VFR_HUD":
-                s["speed"] = msg.groundspeed
-            elif t == "SYS_STATUS":
-                s["battery"] = msg.battery_remaining  # -1 = FC battery monitor not set up
-            elif t == "GPS_RAW_INT":
-                s["fix"] = msg.fix_type
-            elif t == "DISTANCE_SENSOR" and msg.orientation == 0:  # 0 = facing forward
-                s["obstacle_m"], s["obstacle_t"] = msg.current_distance / 100, time.time()
-            elif t == "HEARTBEAT" and msg.get_srcComponent() == 1:
-                s["mode"] = m.flightmode
-                s["armed"] = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+            read_fc(m, msg, s)
 
     box = Box(a.no_box)
 
@@ -639,9 +758,7 @@ def main():
             "flight_mode": s.get("mode")})
         if DRONE_ID and time.time() - s.get("drone_row_t", 0) >= 2:
             s["drone_row_t"] = time.time()
-            safe_db("PATCH", f"drones?id=eq.{DRONE_ID}", {
-                "current_lat": s["lat"], "current_lng": s["lon"], "current_alt": s["alt"], "battery_pct": batt,
-                "last_seen": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            patch_drone({**fc_fields(s), "last_seen": now_iso()})
 
     def arm_and_takeoff():
         """Every takeoff goes through here: latch locked first."""
@@ -684,6 +801,7 @@ def main():
     if not arm_and_takeoff():
         sys.exit("pre-flight failed, order left as dispatched")
     set_status(IN_FLIGHT)
+    drone_status("in_flight")
 
     phase, t0, last_push, last_poll = "takeoff", time.time(), 0, 0
     try:
@@ -704,6 +822,7 @@ def main():
             if phase in ("takeoff", "outbound") and low_batt:
                 log(f"battery {s['battery']}%, RTL with the pouch")
                 m.set_mode("RTL")
+                drone_status("returning")
                 phase = "rtl"
             elif phase == "takeoff" and s.get("alt", 0) >= CRUISE_ALT_M * 0.95:
                 log("cruise alt reached, heading to dropoff")
@@ -715,6 +834,7 @@ def main():
                 phase = "landing"
             elif phase == "landing" and not s.get("armed"):  # ArduPilot disarms itself after touchdown
                 set_status(ARRIVED)
+                drone_status("delivering")
                 phase, t0 = "wait_otp", now
             elif phase == "wait_otp":
                 if now - last_poll >= 2:
@@ -735,6 +855,7 @@ def main():
                 phase, t0 = "depart", now
             elif phase == "depart" and now - t0 > STAND_CLEAR_S:
                 if arm_and_takeoff():
+                    drone_status("returning")
                     phase = "climb_home"
                 else:
                     t0 = now  # door ajar or pre-arm fail: retry after STAND_CLEAR_S, never fly open
@@ -743,6 +864,7 @@ def main():
                 phase = "rtl"
             elif phase == "rtl" and not s.get("armed"):
                 set_status(RETURNED)
+                drone_status("idle")
                 log("landed home + disarmed, mission complete")
                 break
     except KeyboardInterrupt:

@@ -165,7 +165,7 @@ export function ServoTestDialog({
           <p className="text-sm text-muted-foreground">
             {latch ? (
               <>
-                Latch now:{" "}
+                Latch should be (from the last command, no sensor):{" "}
                 <span className="font-medium text-foreground">
                   {latch.position === "locked" ? "Locked (closed)" : "Unlocked (open)"}
                 </span>{" "}
@@ -188,10 +188,12 @@ export function ServoTestDialog({
               <p className="flex items-start gap-2 text-amber-700">
                 <Info className="mt-0.5 size-4 shrink-0" />
                 <span>
-                  The latch was already {latch?.position === "locked" ? "locked" : "unlocked"},
-                  so it had nowhere to move. Press{" "}
-                  {latch?.position === "locked" ? "Open" : "Close"} first, or use
-                  Open, then close.
+                  {phase.label}: the Pi drove the servo to{" "}
+                  {phase.result ?? (latch?.position === "locked" ? "locked" : "unlocked")}.
+                  The last command already put it there, so you may not see it move.
+                  If the latch doesn&apos;t match, press{" "}
+                  {latch?.position === "locked" ? "Open" : "Close"}, or use Open, then
+                  close.
                 </span>
               </p>
             )}

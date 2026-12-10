@@ -1,8 +1,8 @@
 # Raspberry Pi 5 companion computer
 
 The Pi rides in the payload box. `bridge.py` is the whole drone program:
-Supabase <-> MAVLink missions, the door servo (GPIO 17, locked 90° /
-unlocked 180°), the door camera (live through LiveKit) and AI obstacle
+Supabase <-> MAVLink missions, the door servo (GPIO 17, locked 180° /
+unlocked 90°), the door camera (live through LiveKit) and AI obstacle
 detection. Full background, wiring and test results are in the team's
 "Medical Drone Pi Code and Setup" and "LiveKit Handover" documents.
 
@@ -46,9 +46,18 @@ Pi camera --(outgoing WebRTC)--> LiveKit Cloud --> dashboard (staff)
 - Flies orders the dashboard dispatches to this drone (one process per mission).
 - Between missions:
   - keeps the camera on and published to LiveKit;
-  - runs the dashboard's **Test servo** button (Open = unlock 180°,
-    Close = lock 90°, Open then close), checked every 0.5 s;
-  - updates the drone's `last_seen` every 3 s.
+  - runs the dashboard's **Test servo** button (Open = unlock 90°,
+    Close = lock 180°, Open then close), checked every 0.5 s;
+  - reads the flight controller (`MAVLINK_CONNECT`, default `/dev/ttyAMA0`)
+    and every 3 s sends its battery %, voltage, current, GPS fix and
+    satellites, flight mode and armed state with `last_seen`. The dashboard's
+    Drones page shows them, refreshing every 5 s. The link is closed while a
+    mission runs (the mission sends the same values every 2 s).
+
+Needs `supabase/add_drone_fc_status.sql` run once (until then the Pi sends
+only battery %, position and `last_seen`). Battery % and voltage need the
+FC's battery monitor set up (SpeedyBee F405 V5: `BATT_MONITOR = 4`, then
+calibrate voltage and current in Mission Planner).
 
 ## Website settings (once)
 
@@ -82,6 +91,26 @@ journalctl -u drone-bridge -f
 
 The log should show `watching Supabase for dispatched orders (drone ...)`,
 `camera live at http://<pi-ip>:8000/` and `livekit: camera live in room drone-...`.
+
+## Rehearsal with ArduPilot SITL (before the real flight test)
+
+Replaces `npm run simulator`: the real Pi, `bridge.py`, camera, LiveKit and
+latch fly a simulated copter in Mission Planner on a PC. Only the flight
+controller and motors are simulated.
+
+1. Cancel any old order still `dispatched` to the drone (the watcher would
+   fly it as soon as it restarts).
+2. PC: Mission Planner -> SIMULATION -> extra command line
+   `--home=23.580301,58.432846,15,0` (UTAS Muscat Medical Drone Hub) ->
+   Multirotor. Allow inbound TCP 5762 in Windows Firewall. Note the PC's IP
+   (`ipconfig`).
+3. Pi: `echo "MAVLINK_CONNECT=tcp:<pc-ip>:5762" >> ~/drone.env`, then
+   `sudo systemctl restart drone-bridge`.
+4. Website: create an order for the drone a few hundred metres from the
+   hospital and Dispatch it. Enter the code on the tracking page when it lands.
+5. Afterwards **remove the line again** before any real flight:
+   `sed -i '/^MAVLINK_CONNECT=/d' ~/drone.env` and restart. The mission log
+   prints `flight controller: /dev/ttyAMA0` when it uses the real one.
 
 ## Setting up a Pi from scratch
 

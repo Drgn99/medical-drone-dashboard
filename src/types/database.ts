@@ -53,6 +53,16 @@ export interface Drone {
   current_alt: number | null;
   last_seen: string | null;
   camera_url: string | null;
+  // Flight controller status from the Pi (supabase/add_drone_fc_status.sql); missing until it's run
+  battery_voltage?: number | null;
+  battery_current?: number | null;
+  gps_fix?: number | null;
+  gps_sats?: number | null;
+  flight_mode?: string | null;
+  armed?: boolean | null;
+  heading_deg?: number | null;
+  speed_ms?: number | null;
+  fc_seen_at?: string | null;
   created_at: string;
 }
 

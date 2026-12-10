@@ -8,6 +8,8 @@ import { EditDroneDialog } from "@/components/EditDroneDialog";
 import { RechargeDroneButton } from "@/components/RechargeDroneButton";
 import { ServoTestDialog } from "@/components/ServoTestDialog";
 import { DroneCameraDialog } from "@/components/DroneCameraDialog";
+import { FcStatus } from "@/components/FcStatus";
+import { AutoRefresh } from "@/components/AutoRefresh";
 import { missingLiveKitSettings } from "@/lib/livekit";
 import { DroneStatusBadge } from "@/components/StatusBadge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -22,7 +24,10 @@ import {
 import type { Drone } from "@/types/database";
 
 function BatteryBar({ value }: { value: number | null }) {
-  const pct = value ?? 0;
+  if (value == null) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
+  const pct = value;
   return (
     <div className="flex items-center gap-2">
       <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200">
@@ -51,9 +56,11 @@ export default async function DronesPage() {
   if (dronesError) {
     console.error("drones list failed:", dronesError);
   }
+  const now = new Date().getTime(); // render time, for "flight controller live"
 
   return (
     <div className="p-6 space-y-6">
+      <AutoRefresh />
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <Plane className="size-5 text-muted-foreground" />
@@ -71,6 +78,7 @@ export default async function DronesPage() {
                   <TableHead>Name</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Battery</TableHead>
+                  <TableHead>Flight controller</TableHead>
                   <TableHead>Empty Weight</TableHead>
                   <TableHead>Max Payload</TableHead>
                   <TableHead>Last Seen</TableHead>
@@ -90,6 +98,9 @@ export default async function DronesPage() {
                     </TableCell>
                     <TableCell>
                       <BatteryBar value={drone.battery_pct} />
+                    </TableCell>
+                    <TableCell>
+                      <FcStatus drone={drone} now={now} />
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {drone.weight_grams != null ? `${drone.weight_grams} g` : "—"}
