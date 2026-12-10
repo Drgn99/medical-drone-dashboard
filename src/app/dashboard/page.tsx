@@ -20,28 +20,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { DroneStatusBadge, OrderStatusBadge } from "@/components/StatusBadge";
-import { RechargeDroneButton } from "@/components/RechargeDroneButton";
 import { WeatherWidget } from "@/components/WeatherWidget";
-import { FcStatus } from "@/components/FcStatus";
+import { BatteryBar, FcStatus, fcIsStale, shownStatus } from "@/components/FcStatus";
 import type { Drone, Order } from "@/types/database";
-
-function BatteryBar({ value }: { value: number | null }) {
-  if (value == null) {
-    return <span className="text-xs text-muted-foreground">—</span>;
-  }
-  const pct = value;
-  return (
-    <div className="flex items-center gap-2">
-      <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200">
-        <div
-          className={pct > 20 ? "h-full bg-green-500" : "h-full bg-red-500"}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-      <span className="text-xs text-muted-foreground">{pct}%</span>
-    </div>
-  );
-}
 
 export default async function DashboardPage() {
   const ctx = await getHospitalContext();
@@ -224,11 +205,11 @@ export default async function DashboardPage() {
                     <CardTitle className="text-sm font-medium">
                       {drone.name}
                     </CardTitle>
-                    <DroneStatusBadge status={drone.status} />
+                    <DroneStatusBadge status={shownStatus(drone, now)} />
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-2">
-                  <BatteryBar value={drone.battery_pct} />
+                  <BatteryBar value={drone.battery_pct} stale={fcIsStale(drone, now)} />
                   <FcStatus drone={drone} now={now} />
                   <p className="text-xs text-muted-foreground">
                     {drone.last_seen
@@ -245,11 +226,6 @@ export default async function DashboardPage() {
                         View live
                       </Link>
                     )}
-                    <RechargeDroneButton
-                      droneId={drone.id}
-                      droneName={drone.name}
-                      droneStatus={drone.status}
-                    />
                   </div>
                 </CardContent>
               </Card>

@@ -5,10 +5,9 @@ import { createClient } from "@/lib/supabase/server";
 import { getHospitalContext } from "@/lib/hospital";
 import { AddDroneDialog } from "@/components/AddDroneDialog";
 import { EditDroneDialog } from "@/components/EditDroneDialog";
-import { RechargeDroneButton } from "@/components/RechargeDroneButton";
 import { ServoTestDialog } from "@/components/ServoTestDialog";
 import { DroneCameraDialog } from "@/components/DroneCameraDialog";
-import { FcStatus } from "@/components/FcStatus";
+import { BatteryBar, FcStatus, fcIsStale, shownStatus } from "@/components/FcStatus";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { missingLiveKitSettings } from "@/lib/livekit";
 import { DroneStatusBadge } from "@/components/StatusBadge";
@@ -22,24 +21,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { Drone } from "@/types/database";
-
-function BatteryBar({ value }: { value: number | null }) {
-  if (value == null) {
-    return <span className="text-xs text-muted-foreground">—</span>;
-  }
-  const pct = value;
-  return (
-    <div className="flex items-center gap-2">
-      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200">
-        <div
-          className={pct > 20 ? "h-full bg-green-500" : "h-full bg-red-500"}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-      <span className="text-xs">{pct}%</span>
-    </div>
-  );
-}
 
 export default async function DronesPage() {
   const liveKitMissing = missingLiveKitSettings();
@@ -94,10 +75,10 @@ export default async function DronesPage() {
                   >
                     <TableCell className="font-medium">{drone.name}</TableCell>
                     <TableCell>
-                      <DroneStatusBadge status={drone.status} />
+                      <DroneStatusBadge status={shownStatus(drone, now)} />
                     </TableCell>
                     <TableCell>
-                      <BatteryBar value={drone.battery_pct} />
+                      <BatteryBar value={drone.battery_pct} stale={fcIsStale(drone, now)} />
                     </TableCell>
                     <TableCell>
                       <FcStatus drone={drone} now={now} />
@@ -123,11 +104,6 @@ export default async function DronesPage() {
                     <TableCell>
                       <div className="flex gap-2">
                         <EditDroneDialog drone={drone} />
-                        <RechargeDroneButton
-                          droneId={drone.id}
-                          droneName={drone.name}
-                          droneStatus={drone.status}
-                        />
                         <ServoTestDialog
                           droneId={drone.id}
                           droneName={drone.name}

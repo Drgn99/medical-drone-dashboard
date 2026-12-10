@@ -1,8 +1,43 @@
 import { formatDistanceToNow } from "date-fns";
-import type { Drone } from "@/types/database";
+import type { Drone, DroneStatus } from "@/types/database";
 
 // The Pi sends the flight controller's state every 2–3 s; older than this = not connected.
 const LIVE_MS = 15_000;
+// The Pi's heartbeat is every 3 s; an idle drone not heard from for this long is shown as offline.
+const OFFLINE_MS = 60_000;
+
+/** True when the flight controller values on the row are old (Pi or FC switched off). */
+export function fcIsStale(drone: Pick<Drone, "fc_seen_at">, now: number) {
+  return drone.fc_seen_at != null && now - new Date(drone.fc_seen_at).getTime() > LIVE_MS;
+}
+
+/** The status to show: an idle drone whose Pi has gone quiet is offline. */
+export function shownStatus(
+  drone: Pick<Drone, "status" | "last_seen">,
+  now: number
+): DroneStatus {
+  const quiet =
+    drone.last_seen != null && now - new Date(drone.last_seen).getTime() > OFFLINE_MS;
+  return drone.status === "idle" && quiet ? "offline" : drone.status;
+}
+
+/** Battery bar; greyed with "last" when the value is no longer live. */
+export function BatteryBar({ value, stale = false }: { value: number | null; stale?: boolean }) {
+  if (value == null) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
+  const color = stale ? "bg-slate-400" : value > 20 ? "bg-green-500" : "bg-red-500";
+  return (
+    <div className="flex items-center gap-2" title={stale ? "Last known value" : undefined}>
+      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200">
+        <div className={`h-full ${color}`} style={{ width: `${value}%` }} />
+      </div>
+      <span className={`text-xs ${stale ? "text-muted-foreground" : ""}`}>
+        {stale ? `last ${value}%` : `${value}%`}
+      </span>
+    </div>
+  );
+}
 
 const GPS_FIX: Record<number, string> = {
   2: "2D fix",
@@ -21,6 +56,7 @@ type FcDrone = Pick<
   | "flight_mode"
   | "armed"
   | "fc_seen_at"
+  | "last_seen"
 >;
 
 /** Live battery, GPS and mode from the drone's flight controller, as reported by the Pi. */
@@ -32,7 +68,11 @@ export function FcStatus({ drone, now }: { drone: FcDrone; now: number }) {
   }
 
   const seen = new Date(drone.fc_seen_at);
-  const live = now - seen.getTime() < LIVE_MS;
+  const live = !fcIsStale(drone, now);
+  // The Pi reports the FC, so with the Pi off nothing is known about the FC.
+  const piOnline =
+    drone.last_seen != null && now - new Date(drone.last_seen).getTime() < LIVE_MS;
+  const ago = formatDistanceToNow(seen, { addSuffix: true });
   const fix = drone.gps_fix ?? 0;
   const power = [
     drone.battery_voltage != null ? `${drone.battery_voltage.toFixed(1)} V` : null,
@@ -47,7 +87,9 @@ export function FcStatus({ drone, now }: { drone: FcDrone; now: number }) {
         />
         {live
           ? "Flight controller live"
-          : `Flight controller off · ${formatDistanceToNow(seen, { addSuffix: true })}`}
+          : piOnline
+            ? `Flight controller not connected · last data ${ago}`
+            : `Raspberry Pi offline · last data ${ago}`}
       </p>
       <p className="text-muted-foreground">
         {power.length > 0 ? power.join(" · ") : "No battery voltage"}

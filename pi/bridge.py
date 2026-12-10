@@ -90,12 +90,20 @@ LIVEKIT_ROOM = f"drone-{DRONE_ID or 'test'}"
 SERVO_COMMANDS = ("servo_open", "servo_close", "servo_test")
 WATCH_TICK_S = 0.5              # --watch checks for servo commands this often (dashboard waits for the reply)
 WATCH_ORDERS_S = 3              # ... and for dispatched orders / sends the heartbeat this often
+# AI obstacle boxes on the dashboard camera between missions too (~2.5 of the Pi's 4 cores; Active Cooler needed)
+WATCH_VISION = os.environ.get("WATCH_VISION", "1").strip() != "0"
 # Flight controller status on the dashboard (battery, GPS, mode), read all the time, not only in missions
 FC_FRESH_S = 5                  # older than this = the FC went quiet: stop sending its values
 FC_RETRY_S = 10                 # --watch: retry the FC link this often when it is unplugged or off
 # drones columns added by supabase/add_drone_fc_status.sql (the Pi falls back to the old ones without them)
 FC_COLUMNS = ("battery_voltage", "battery_current", "gps_fix", "gps_sats", "flight_mode", "armed",
               "heading_deg", "speed_ms", "fc_seen_at")
+# Battery % for the dashboard from the pack voltage, not the FC's own %: ArduPilot starts at 100% at power-on
+# and only counts the mAh used since, so a half-empty pack plugged in shows ~100%.
+BATTERY_CELLS = int(os.environ.get("BATTERY_CELLS", "").strip() or 6)  # bench: 22.9 V = 6S. 0 = use the FC's %
+LIPO_CURVE = ((3.27, 0), (3.61, 5), (3.69, 10), (3.71, 15), (3.73, 20), (3.75, 25), (3.77, 30), (3.79, 35),
+              (3.80, 40), (3.82, 45), (3.84, 50), (3.85, 55), (3.87, 60), (3.91, 65), (3.95, 70), (3.98, 75),
+              (4.02, 80), (4.08, 85), (4.11, 90), (4.15, 95), (4.20, 100))  # resting LiPo volts per cell -> %
 
 
 def log(*a):
@@ -173,12 +181,28 @@ def read_fc(m, msg, s):
         s["armed"] = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
 
 
+def battery_pct(s):
+    """Battery % from the voltage per cell (resting LiPo curve; reads low under load), else the FC's %."""
+    v = s.get("volts")
+    if BATTERY_CELLS and v:
+        cell = v / BATTERY_CELLS
+        if not 2.5 < cell < 4.5:  # wrong BATTERY_CELLS, or no flight battery (FC on USB): don't guess
+            return None
+        if cell <= LIPO_CURVE[0][0]:
+            return 0
+        for (v0, p0), (v1, p1) in zip(LIPO_CURVE, LIPO_CURVE[1:]):
+            if cell <= v1:
+                return round(p0 + (p1 - p0) * (cell - v0) / (v1 - v0))
+        return 100
+    return s["battery"] if s.get("battery", -1) >= 0 else None
+
+
 def fc_fields(s):
     """drones-row values from the flight controller's latest state; {} if it has gone quiet."""
     if time.time() - s.get("fc_t", 0) > FC_FRESH_S:
         return {}
     r = lambda k, n: round(s[k], n) if s.get(k) is not None else None
-    f = {"battery_pct": s["battery"] if s.get("battery", -1) >= 0 else None,
+    f = {"battery_pct": battery_pct(s),
          "battery_voltage": r("volts", 2), "battery_current": r("amps", 1),
          "gps_fix": s.get("fix"), "gps_sats": s.get("sats"), "flight_mode": s.get("mode"),
          "armed": s.get("armed"), "heading_deg": r("heading", 0), "speed_ms": r("speed", 1),
@@ -393,6 +417,8 @@ async def _livekit_publish(frames):
 def stop_camera(frames):
     """Free the camera and CAM_PORT so a mission process can open them."""
     frames.stopped = True  # LiveKit publisher leaves the room; the mission's camera takes over
+    if getattr(frames, "vision_thread", None):
+        frames.vision_thread.join(timeout=3)  # let the AI finish its frame before the camera closes
     frames.srv.shutdown()
     frames.srv.server_close()
     frames.cam.stop_recording()
@@ -498,7 +524,7 @@ def start_vision(frames, s):
         return [(names[c], p, *map(int, b)) for c, p, b in nms(dets)]
 
     def loop():
-        while True:
+        while not frames.stopped:  # stop_camera() ends it before closing the camera
             try:
                 req = frames.cam.capture_request()  # picture + the camera's own light meter, same frame
                 full, lux = req.make_array("main")[:, :, :3], float(req.get_metadata().get("Lux", 999))
@@ -535,7 +561,8 @@ def start_vision(frames, s):
                 log("vision error:", e)
                 time.sleep(1)
 
-    threading.Thread(target=loop, daemon=True).start()
+    frames.vision_thread = threading.Thread(target=loop, daemon=True)
+    frames.vision_thread.start()
     log("camera obstacle detection running")
 
 
@@ -568,7 +595,16 @@ def watch(a):
     if not DRONE_ID:
         log("WARNING: no DRONE_ID, so no heartbeat, LiveKit camera or dashboard servo test")
     # Between missions the watcher owns the camera, so the dashboard can watch it; a mission takes it over.
-    frames, cam_tried = start_camera(), time.time()
+    def open_camera():
+        f = start_camera()
+        if f and WATCH_VISION:
+            try:
+                start_vision(f, {})  # boxes drawn into the LiveKit video, like in a mission
+            except Exception as e:  # missing models etc.: camera without boxes
+                log("obstacle detection unavailable between missions:", e)
+        return f
+
+    frames, cam_tried = open_camera(), time.time()
     fc = FcLink(a.connect, a.baud)  # live battery / GPS / mode on the dashboard between missions
     last_orders = 0.0
     while True:
@@ -578,7 +614,7 @@ def watch(a):
             continue
         last_orders = time.time()
         if frames is None and time.time() - cam_tried > CAMERA_RETRY_S:
-            frames, cam_tried = start_camera(), time.time()
+            frames, cam_tried = open_camera(), time.time()
         heartbeat(fc.s if fc else {})
         for r in safe_db("GET", q) or []:
             oid = str(r["id"])
@@ -682,7 +718,15 @@ def main():
         read_fc(None, Msg("GPS_RAW_INT", fix_type=3, satellites_visible=11), fs)
         read_fc(None, Msg("GLOBAL_POSITION_INT", lat=235803010, lon=584328460, relative_alt=1500, hdg=9000), fs)
         f = fc_fields(fs)
-        assert (f["battery_pct"], f["battery_voltage"], f["battery_current"]) == (76, 24.31, 1.5)
+        assert (f["battery_voltage"], f["battery_current"]) == (24.31, 1.5)
+        global BATTERY_CELLS
+        cells, BATTERY_CELLS = BATTERY_CELLS, 6
+        assert battery_pct({"volts": 22.9, "battery": 99}) == 44  # 3.82 V/cell, not the FC's 99%
+        assert battery_pct({"volts": 25.2}) == 100 and battery_pct({"volts": 19.0}) == 0
+        assert battery_pct({"volts": 5.0, "battery": 99}) is None  # FC on USB only: no pack to measure
+        BATTERY_CELLS = 0
+        assert battery_pct({"volts": 22.9, "battery": 99}) == 99
+        BATTERY_CELLS = cells
         assert (f["gps_fix"], f["gps_sats"], f["heading_deg"], f["current_alt"]) == (3, 11, 90, 1.5)
         read_fc(None, Msg("SYS_STATUS", battery_remaining=-1, voltage_battery=65535, current_battery=-1), fs)
         assert fc_fields(fs)["battery_pct"] is None and fc_fields(fs)["battery_voltage"] is None
@@ -751,7 +795,7 @@ def main():
         """1 telemetry row per second (same columns the simulator wrote) + the drone's live spot every 2 s."""
         if "lat" not in s:
             return
-        batt = s.get("battery") if s.get("battery", -1) >= 0 else None
+        batt = battery_pct(s)
         safe_db("POST", TELEMETRY_TABLE, {
             "order_id": oid, "drone_id": DRONE_ID or None, "lat": s["lat"], "lng": s["lon"], "alt": s["alt"],
             "speed_ms": s.get("speed"), "heading_deg": s.get("heading"), "battery_pct": batt,
@@ -796,6 +840,9 @@ def main():
         sys.exit(f"pre-flight: no 3D GPS fix (fix_type={s.get('fix')})")
     if 0 <= s.get("battery", -1) < MIN_BATTERY_PCT + 20:
         sys.exit(f"pre-flight: battery {s['battery']}% too low to start")
+    by_volts = battery_pct(s) if BATTERY_CELLS else None  # the FC says ~100% for any pack it was powered on with
+    if by_volts is not None and by_volts < MIN_BATTERY_PCT + 20:
+        sys.exit(f"pre-flight: battery {by_volts}% by voltage ({s['volts']:.1f} V, {BATTERY_CELLS}S) too low to start")
     if s.get("battery", -1) < 0:
         log("WARNING: FC reports no battery %, low-battery abort is OFF. Set BATT_MONITOR on the FC.")
     if not arm_and_takeoff():

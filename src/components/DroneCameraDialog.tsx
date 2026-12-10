@@ -37,13 +37,13 @@ export function DroneCameraDialog({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
+            <DialogTitle className="flex items-center gap-2 pr-8">
               {droneName} camera
               {liveKit && <LiveBadge />}
             </DialogTitle>
             <DialogDescription>
-              Live video from the Raspberry Pi door camera. During a mission
-              it also shows the obstacle-detection boxes.
+              Live video from the Raspberry Pi door camera, with the
+              obstacle-detection boxes and the distance ahead.
             </DialogDescription>
           </DialogHeader>
 

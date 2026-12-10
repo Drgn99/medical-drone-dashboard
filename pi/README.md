@@ -55,9 +55,17 @@ Pi camera --(outgoing WebRTC)--> LiveKit Cloud --> dashboard (staff)
     mission runs (the mission sends the same values every 2 s).
 
 Needs `supabase/add_drone_fc_status.sql` run once (until then the Pi sends
-only battery %, position and `last_seen`). Battery % and voltage need the
-FC's battery monitor set up (SpeedyBee F405 V5: `BATT_MONITOR = 4`, then
-calibrate voltage and current in Mission Planner).
+only battery %, position and `last_seen`). Battery voltage needs the FC's
+battery monitor set up (SpeedyBee F405 V5: `BATT_MONITOR = 4`, then calibrate
+voltage and current in Mission Planner).
+
+Battery % on the dashboard comes from the pack voltage per cell (resting
+LiPo curve), not the FC's own %: ArduPilot starts at 100% at power-on and
+only counts the mAh used, so a half-empty pack shows ~100%. Set the pack's
+cell count in `~/drone.env` if it isn't 6S, e.g. `BATTERY_CELLS=4`
+(`BATTERY_CELLS=0` uses the FC's %). Under load the voltage sags, so it
+reads lower in flight. Pre-flight also refuses to take off below 50% by
+voltage.
 
 ## Website settings (once)
 
