@@ -6,6 +6,7 @@ import { getHospitalContext } from "@/lib/hospital";
 import { AddDroneDialog } from "@/components/AddDroneDialog";
 import { EditDroneDialog } from "@/components/EditDroneDialog";
 import { ServoTestDialog } from "@/components/ServoTestDialog";
+import { PiToolsDialog } from "@/components/PiToolsDialog";
 import { DroneCameraDialog } from "@/components/DroneCameraDialog";
 import { BatteryBar, FcStatus, PiMessage, fcIsStale, shownStatus } from "@/components/FcStatus";
 import { AutoRefresh } from "@/components/AutoRefresh";
@@ -111,6 +112,7 @@ export default async function DronesPage() {
                           droneId={drone.id}
                           droneName={drone.name}
                         />
+                        <PiToolsDialog droneId={drone.id} droneName={drone.name} />
                         <DroneCameraDialog
                           droneId={drone.id}
                           droneName={drone.name}

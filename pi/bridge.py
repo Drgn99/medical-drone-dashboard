@@ -17,7 +17,7 @@ Usage:
   python3 bridge.py --selftest
 Live door camera: on the dashboard via LiveKit (LIVEKIT_* in ~/drone.env); same Wi-Fi: http://<pi-ip>:8000/
 """
-import argparse, http.server, io, json, math, os, socket, subprocess, sys, threading, time, urllib.error, urllib.request
+import argparse, http.server, io, json, math, os, shutil, socket, subprocess, sys, threading, time, urllib.error, urllib.request
 
 from pymavlink import mavutil
 
@@ -91,6 +91,10 @@ LIVEKIT_ROOM = f"drone-{DRONE_ID or 'test'}"
 SERVO_COMMANDS = ("servo_open", "servo_close", "servo_test")
 WATCH_TICK_S = 0.5              # --watch checks for servo commands this often (dashboard waits for the reply)
 WATCH_ORDERS_S = 3              # ... and for dispatched orders / sends the heartbeat this often
+# Dashboard "Pi tools" (drone_commands rows): checked in their own thread, so logs and status work during missions
+PI_TOOLS = ("pi_logs", "pi_status", "pi_restart_bridge", "pi_reboot")
+PI_LOG_LINES = 60
+PI_LOG_NOISE = (" INFO Camera ", " WARN V4L2 ", " INFO RPI ", " INFO IPAProxy ", "PWMSoftwareFallback", "warnings.warn(")
 # AI obstacle boxes on the dashboard camera between missions too (~2.5 of the Pi's 4 cores; Active Cooler needed)
 WATCH_VISION = os.environ.get("WATCH_VISION", "1").strip() != "0"
 # Flight controller status on the dashboard (battery, GPS, mode), read all the time, not only in missions
@@ -633,6 +637,8 @@ def watch(a):
                 log("obstacle detection unavailable between missions:", e)
         return f
 
+    if DRONE_ID:
+        threading.Thread(target=pi_tools_loop, daemon=True).start()
     frames, cam_tried = open_camera(), time.time()
     fc = FcLink(a.connect, a.baud)  # live battery / GPS / mode on the dashboard between missions
     last_orders = 0.0
@@ -659,8 +665,12 @@ def watch(a):
                 fc.close()  # the mission opens the flight controller itself
                 fc = None
             # one process per mission: a crash in one flight can't take the watcher down
-            rc = subprocess.run([sys.executable, os.path.abspath(__file__), oid, "--connect", a.connect,
-                                 "--baud", str(a.baud)] + (["--no-box"] if a.no_box else [])).returncode
+            _mission[0] = True
+            try:
+                rc = subprocess.run([sys.executable, os.path.abspath(__file__), oid, "--connect", a.connect,
+                                     "--baud", str(a.baud)] + (["--no-box"] if a.no_box else [])).returncode
+            finally:
+                _mission[0] = False
             log("=== mission", oid, "ended, exit code", rc)
             if rc not in (0, MISSION_FAILED):
                 report(f"Mission program stopped unexpectedly (exit code {rc}): check the Pi log", "error")
@@ -675,6 +685,99 @@ def now_iso():
 def heartbeat(fc_state):
     """Tell the dashboard this drone is online, with the flight controller's battery, GPS and mode."""
     patch_drone({**fc_fields(fc_state), "last_seen": now_iso()})
+
+
+def sh(cmd, timeout=10):
+    """Run a command, return its output (or the error) as text."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.stdout.strip() or r.stderr.strip()
+    except Exception as e:
+        return f"({e})"
+
+
+def throttled_text(raw):
+    """vcgencmd get_throttled -> plain words."""
+    try:
+        v = int(raw.split("=")[1], 16)
+    except (IndexError, ValueError):
+        return raw or "unknown"
+    now = [w for b, w in ((0, "UNDER-VOLTAGE NOW"), (2, "THROTTLED NOW"), (3, "TOO HOT NOW")) if v >> b & 1]
+    past = [w for b, w in ((16, "under-voltage"), (18, "throttling"), (19, "overheating")) if v >> b & 1]
+    if not now and not past:
+        return "OK (0x0)"
+    return ", ".join(now + ([f"since boot: {', '.join(past)}"] if past else [])) + f" (0x{v:x})"
+
+
+def pi_status_text():
+    wifi = next((l.split(":", 2) for l in sh(["nmcli", "-t", "-f", "active,signal,ssid", "dev", "wifi"]).splitlines()
+                 if l.startswith("yes:")), None)
+    disk = shutil.disk_usage("/")
+    try:
+        mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")
+               if l.split(":")[0] in ("MemTotal", "MemAvailable")}
+    except OSError:
+        mem = {}
+    return "\n".join([
+        f"Temperature: {sh(['vcgencmd', 'measure_temp']).replace('temp=', '')}",
+        f"Power: {throttled_text(sh(['vcgencmd', 'get_throttled']))}",
+        f"Up: {sh(['uptime', '-p'])}",
+        f"Wi-Fi: {wifi[2]} ({wifi[1]}% signal)" if wifi else "Wi-Fi: not connected",
+        f"IP: {sh(['hostname', '-I']) or '-'}",
+        "CPU load: " + " / ".join(f"{x:.1f}" for x in os.getloadavg()) + " (1/5/15 min, 4 cores)",
+        f"Memory free: {mem.get('MemAvailable', 0) // 1024} of {mem.get('MemTotal', 0) // 1024} MB",
+        f"Disk free: {disk.free // 2**30} of {disk.total // 2**30} GB",
+        f"Mission running: {'yes' if _mission[0] else 'no'}"])
+
+
+def pi_logs_text():
+    out = sh(["journalctl", "-u", "drone-bridge", "-n", "400", "--no-pager", "-o", "cat"], timeout=15)
+    lines = [l for l in out.splitlines() if not any(n in l for n in PI_LOG_NOISE)][-PI_LOG_LINES:]
+    if not lines or out.startswith("No journal files") or "insufficient permissions" in out.lower():
+        return out or "No log lines (is the pi user in the adm group?)"
+    return "\n".join(lines)
+
+
+_mission = [False]  # True while --watch runs a mission process
+
+
+def run_pi_tool(kind):
+    """Returns (status, result text, action to run after the reply is sent)."""
+    if kind == "pi_status":
+        return "done", pi_status_text(), None
+    if kind == "pi_logs":
+        return "done", pi_logs_text(), None
+    if _mission[0]:
+        return "failed", "A mission is running: not restarting the Pi now (it would stop the mission).", None
+    if kind == "pi_restart_bridge":
+        # systemd (Restart=always) starts it again ~5 s after it exits; no sudo needed
+        return "done", "Restarting the drone program: back in about 10 s.", lambda: os._exit(0)
+    if kind == "pi_reboot":
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
+            return "failed", ("The Pi needs permission to reboot from the website. On the Pi run once:\n"
+                              "echo 'pi ALL=(root) NOPASSWD: /usr/sbin/reboot' | sudo tee /etc/sudoers.d/drone-reboot"), None
+        return "done", "Rebooting the Pi: back online in about 1-2 minutes.", \
+            lambda: subprocess.run(["sudo", "-n", "/usr/sbin/reboot"])
+    raise ValueError(f"unknown Pi tool {kind}")
+
+
+def pi_tools_loop():
+    """Dashboard "Pi tools" buttons. Own thread: works between missions and during one."""
+    q = (f"drone_commands?drone_id=eq.{DRONE_ID}&status=eq.pending"
+         f"&command_type=in.({','.join(PI_TOOLS)})&select=id,command_type&order=created_at")
+    while True:
+        time.sleep(1)
+        for r in safe_db("GET", q) or []:
+            log("dashboard Pi tool:", r["command_type"])
+            try:
+                status, result, after = run_pi_tool(r["command_type"])
+            except Exception as e:
+                status, result, after = "failed", str(e), None
+            safe_db("PATCH", f"drone_commands?id=eq.{r['id']}",
+                    {"status": status, "acked_at": now_iso(), "payload": {"result": result[:20000]}})
+            if after:
+                log("  ->", result)
+                after()
 
 
 def servo_commands(a):
@@ -762,6 +865,12 @@ def main():
         assert (f["gps_fix"], f["gps_sats"], f["heading_deg"], f["current_alt"]) == (3, 11, 90, 1.5)
         read_fc(None, Msg("SYS_STATUS", battery_remaining=-1, voltage_battery=65535, current_battery=-1), fs)
         assert fc_fields(fs)["battery_pct"] is None and fc_fields(fs)["battery_voltage"] is None
+        assert throttled_text("throttled=0x0") == "OK (0x0)"
+        assert throttled_text("throttled=0x50005") == \
+            "UNDER-VOLTAGE NOW, THROTTLED NOW, since boot: under-voltage, throttling (0x50005)"
+        _mission[0] = True
+        assert run_pi_tool("pi_reboot")[0] == "failed" and run_pi_tool("pi_restart_bridge")[0] == "failed"
+        _mission[0] = False
         fs["fc_t"] -= FC_FRESH_S + 1
         assert fc_fields(fs) == {}  # quiet FC: send nothing rather than old values
         return print("selftest ok")

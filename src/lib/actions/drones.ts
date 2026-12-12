@@ -74,6 +74,50 @@ export async function updateDrone(
   return { success: true };
 }
 
+// ── Pi tools (logs, status, restart, reboot) ────────────────────────────────
+
+export type PiToolType = "pi_logs" | "pi_status" | "pi_restart_bridge" | "pi_reboot";
+
+const PI_TOOLS: PiToolType[] = ["pi_logs", "pi_status", "pi_restart_bridge", "pi_reboot"];
+
+/** Queues a fixed Pi action; the Pi runs it and writes the result (getDroneCommandStatus). */
+export async function sendPiTool(
+  droneId: string,
+  tool: PiToolType
+): Promise<{ success: boolean; commandId?: string; error?: string }> {
+  if (!PI_TOOLS.includes(tool)) return { success: false, error: "Unknown tool" };
+
+  const ctx = await getHospitalContext();
+  if (!ctx) return { success: false, error: "Not authenticated" };
+
+  const supabase = await createClient();
+
+  const { data: drone } = await supabase
+    .from("drones")
+    .select("id")
+    .eq("id", droneId)
+    .eq("hospital_id", ctx.hospital.id)
+    .maybeSingle();
+  if (!drone) return { success: false, error: "Drone not found" };
+
+  const { data: command, error } = await supabase
+    .from("drone_commands")
+    .insert({ drone_id: droneId, order_id: null, command_type: tool, payload: {}, status: "pending" })
+    .select("id")
+    .single();
+
+  if (error || !command) {
+    const notAllowed = error?.message.includes("command_type_check");
+    return {
+      success: false,
+      error: notAllowed
+        ? "The database doesn't accept Pi tools yet: run supabase/add_pi_tools.sql in Supabase."
+        : (error?.message ?? "Failed to send command"),
+    };
+  }
+  return { success: true, commandId: command.id };
+}
+
 // ── Live camera (LiveKit) ────────────────────────────────────────────────────
 
 export async function getDroneCameraToken(droneId: string): Promise<CameraToken> {
