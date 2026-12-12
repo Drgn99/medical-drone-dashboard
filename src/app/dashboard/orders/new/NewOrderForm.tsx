@@ -229,6 +229,21 @@ export function NewOrderForm({
   );
 
   const [selectedDrone, setSelectedDrone] = useState<Drone | null>(null);
+  // The drone shown on the drop-off map: the chosen one, or the only one there is.
+  const mapDrone = selectedDrone ?? (drones.length === 1 ? drones[0] : null);
+  const [renderedAt] = useState(() => new Date().getTime());
+  const dronePosition =
+    mapDrone && mapDrone.current_lat != null && mapDrone.current_lng != null
+      ? {
+          lat: mapDrone.current_lat,
+          lng: mapDrone.current_lng,
+          name: mapDrone.name,
+          live:
+            (mapDrone.gps_fix ?? 0) >= 3 &&
+            mapDrone.fc_seen_at != null &&
+            renderedAt - new Date(mapDrone.fc_seen_at).getTime() < 15_000,
+        }
+      : null;
 
   const {
     register,
@@ -358,6 +373,7 @@ export function NewOrderForm({
             name="dropoff_lat"
             render={() => (
               <LocationPickerDynamic
+                drone={dronePosition}
                 onChange={({ lat, lng }) => {
                   setValue("dropoff_lat", lat, { shouldValidate: true });
                   setValue("dropoff_lng", lng, { shouldValidate: true });

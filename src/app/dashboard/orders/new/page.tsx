@@ -21,7 +21,9 @@ export default async function NewOrderPage({
   ] = await Promise.all([
     supabase
       .from("drones")
-      .select("id, name, status, weight_grams, max_payload_grams")
+      .select(
+        "id, name, status, weight_grams, max_payload_grams, battery_pct, current_lat, current_lng, gps_fix, fc_seen_at"
+      )
       .eq("hospital_id", ctx.hospital.id)
       .order("name"),
     supabase

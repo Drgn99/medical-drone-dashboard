@@ -1,5 +1,5 @@
 import dynamic from "next/dynamic";
-import type { LatLng } from "./LocationPicker";
+import type { DronePosition, LatLng } from "./LocationPicker";
 
 const LocationPickerDynamic = dynamic(() => import("./LocationPicker"), {
   ssr: false,
@@ -9,4 +9,4 @@ const LocationPickerDynamic = dynamic(() => import("./LocationPicker"), {
 });
 
 export { LocationPickerDynamic };
-export type { LatLng };
+export type { DronePosition, LatLng };
