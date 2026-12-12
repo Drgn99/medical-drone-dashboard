@@ -39,6 +39,33 @@ export function BatteryBar({ value, stale = false }: { value: number | null; sta
   );
 }
 
+/** The Pi's last important message (pre-flight failure, mission step...). */
+export function PiMessage({
+  drone,
+}: {
+  drone: Pick<Drone, "pi_message" | "pi_message_level" | "pi_message_at">;
+}) {
+  if (!drone.pi_message) return null;
+  const color =
+    drone.pi_message_level === "error"
+      ? "text-red-700"
+      : drone.pi_message_level === "warn"
+        ? "text-amber-700"
+        : "text-foreground";
+  return (
+    <p className={`text-xs ${color}`}>
+      <span className="font-medium">Pi: </span>
+      {drone.pi_message}
+      {drone.pi_message_at && (
+        <span className="text-muted-foreground">
+          {" "}
+          · {formatDistanceToNow(new Date(drone.pi_message_at), { addSuffix: true })}
+        </span>
+      )}
+    </p>
+  );
+}
+
 const GPS_FIX: Record<number, string> = {
   2: "2D fix",
   3: "3D fix",

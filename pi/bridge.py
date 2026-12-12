@@ -33,7 +33,8 @@ DRONE_COL = "drone_id"                                   # orders column with th
 DISPATCHED, IN_FLIGHT, ARRIVED, DELIVERED, RETURNED = "dispatched", "in_flight", "arrived", "delivered", "returned"
 
 # --- Flight tuning knobs: test in SITL, then tune on the real airframe ---
-CRUISE_ALT_M = 30        # same as the website's goto commands
+# Flight height in metres. Tests: CRUISE_ALT_M=3 in ~/drone.env (and RTL_ALT=300 on the FC: RTL climbs to RTL_ALT)
+CRUISE_ALT_M = max(2.0, float(os.environ.get("CRUISE_ALT_M", "").strip() or 30))
 ARRIVE_RADIUS_M = 3       # GPS is +-2 m on a good day, don't go lower
 OTP_TIMEOUT_S = 300       # no OTP -> door stays locked, fly home with the pouch
 DOOR_OPEN_S = 60          # after unlock: time for the recipient to lift the flap, take the pouch, let go
@@ -156,6 +157,34 @@ def patch_drone(fields):
             log("supabase error (continuing):", e)
     except Exception as e:
         log("supabase error (continuing):", e)
+
+
+_report_ok = [True]  # False once Supabase said the pi_message columns don't exist yet
+MISSION_FAILED = 3   # exit code of a mission that stopped on purpose (the reason is already on the dashboard)
+
+
+def report(msg, level="info"):
+    """Log a message and show it on the dashboard's Drones page (level: info, warn or error)."""
+    log(msg)
+    if not DRONE_ID or not _report_ok[0]:
+        return
+    try:
+        db("PATCH", f"drones?id=eq.{DRONE_ID}",
+           {"pi_message": msg[:200], "pi_message_level": level, "pi_message_at": now_iso()})
+    except urllib.error.HTTPError as e:
+        if e.code == 400:
+            _report_ok[0] = False
+            log("drones table has no pi_message columns: run supabase/add_drone_pi_message.sql")
+        else:
+            log("supabase error (continuing):", e)
+    except Exception as e:
+        log("supabase error (continuing):", e)
+
+
+def fail(msg):
+    """Stop the mission with a reason the dashboard shows."""
+    report(msg, "error")
+    sys.exit(MISSION_FAILED)
 
 
 def read_fc(m, msg, s):
@@ -622,6 +651,7 @@ def watch(a):
                 continue
             tried.add(oid)
             log("=== mission start", oid)
+            report("Order received: starting pre-flight checks")
             if frames:
                 stop_camera(frames)  # the mission needs the camera for obstacle detection
                 frames, cam_tried = None, 0.0  # reopen right after the mission
@@ -632,6 +662,8 @@ def watch(a):
             rc = subprocess.run([sys.executable, os.path.abspath(__file__), oid, "--connect", a.connect,
                                  "--baud", str(a.baud)] + (["--no-box"] if a.no_box else [])).returncode
             log("=== mission", oid, "ended, exit code", rc)
+            if rc not in (0, MISSION_FAILED):
+                report(f"Mission program stopped unexpectedly (exit code {rc}): check the Pi log", "error")
             fc = FcLink(a.connect, a.baud)
             break
 
@@ -750,11 +782,11 @@ def main():
     drone_status = lambda st: DRONE_ID and safe_db("PATCH", f"drones?id=eq.{DRONE_ID}", {"status": st})
     order = db("GET", f"{ORDERS_TABLE}?id=eq.{oid}&select=*")[0]
     dest = (float(order[DROPOFF_LAT]), float(order[DROPOFF_LNG]))
-    log("order", oid, "dropoff", dest, "| flight controller:", a.connect)
+    log("order", oid, "dropoff", dest, "| flight controller:", a.connect, f"| height {CRUISE_ALT_M:g} m")
 
     m = mavutil.mavlink_connection(a.connect, baud=a.baud)
     if not m.wait_heartbeat(timeout=30):
-        sys.exit("no heartbeat from flight controller (check UART wiring, SERIALx_PROTOCOL=2, baud)")
+        fail("No heartbeat from the flight controller: check the UART wires, SERIAL2_PROTOCOL=2 and baud")
     log("FC connected, system", m.target_system)
     m.mav.request_data_stream_send(m.target_system, m.target_component,
                                    mavutil.mavlink.MAV_DATA_STREAM_ALL, 4, 1)
@@ -813,7 +845,7 @@ def main():
         while not s.get("armed") and time.time() < deadline:
             pump(0.5)
         if not s.get("armed"):
-            log("arming failed: check pre-arm messages in Mission Planner")
+            report("Arming refused by the flight controller: check pre-arm messages in Mission Planner", "error")
             return False
         cmd(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, CRUISE_ALT_M)
         return True
@@ -823,32 +855,33 @@ def main():
     frames = start_camera()
     if OBSTACLE_SENSOR == "camera":
         if not frames:
-            sys.exit("pre-flight: obstacle avoidance is set to camera but the camera is not working")
+            fail("Pre-flight failed: the camera is not working (needed for obstacle detection)")
         start_vision(frames, s)
     pump(5)  # also gives the depth model time for its first frames
     try:  # Pi rides in the box on a 5 V BEC: brown-outs and heat are the real killers
         thr = int(subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True).stdout.split("=")[1], 16)
         if thr & 0x5:  # bit0 under-voltage now, bit2 throttled now
-            sys.exit(f"pre-flight: Pi under-voltage/throttled (0x{thr:x}), fix the 5 V BEC first")
+            fail(f"Pre-flight failed: Raspberry Pi under-voltage (0x{thr:x}), fix the 5 V supply first")
     except (OSError, IndexError, ValueError):
         log("WARNING: could not read Pi power state (vcgencmd)")
     if OBSTACLE_SENSOR == "camera" and time.time() - s.get("vision_t", 0) > 2:
-        sys.exit("pre-flight: camera obstacle detection is not producing data, avoidance would be blind")
+        fail("Pre-flight failed: camera obstacle detection is not producing data")
     if OBSTACLE_SENSOR == "lidar" and time.time() - s.get("obstacle_t", 0) > 2:
-        sys.exit("pre-flight: no data from the forward LiDAR, obstacle avoidance would be blind")
+        fail("Pre-flight failed: no data from the forward LiDAR")
     if s.get("fix", 0) < 3:
-        sys.exit(f"pre-flight: no 3D GPS fix (fix_type={s.get('fix')})")
+        fail(f"Pre-flight failed: no 3D GPS fix (fix type {s.get('fix')}, {s.get('sats')} satellites)")
     if 0 <= s.get("battery", -1) < MIN_BATTERY_PCT + 20:
-        sys.exit(f"pre-flight: battery {s['battery']}% too low to start")
+        fail(f"Pre-flight failed: flight controller says battery {s['battery']}%, too low to start")
     by_volts = battery_pct(s) if BATTERY_CELLS else None  # the FC says ~100% for any pack it was powered on with
     if by_volts is not None and by_volts < MIN_BATTERY_PCT + 20:
-        sys.exit(f"pre-flight: battery {by_volts}% by voltage ({s['volts']:.1f} V, {BATTERY_CELLS}S) too low to start")
+        fail(f"Pre-flight failed: battery {by_volts}% ({s['volts']:.1f} V, {BATTERY_CELLS}S), too low to start")
     if s.get("battery", -1) < 0:
         log("WARNING: FC reports no battery %, low-battery abort is OFF. Set BATT_MONITOR on the FC.")
     if not arm_and_takeoff():
-        sys.exit("pre-flight failed, order left as dispatched")
+        fail("Did not take off (arming refused). The order stays dispatched: cancel it and dispatch a new one")
     set_status(IN_FLIGHT)
     drone_status("in_flight")
+    report(f"Taking off to {CRUISE_ALT_M:g} m")
 
     phase, t0, last_push, last_poll = "takeoff", time.time(), 0, 0
     try:
@@ -867,21 +900,22 @@ def main():
             low_batt = 0 <= s.get("battery", -1) < MIN_BATTERY_PCT
 
             if phase in ("takeoff", "outbound") and low_batt:
-                log(f"battery {s['battery']}%, RTL with the pouch")
+                report(f"Battery {s['battery']}%: returning home with the package", "warn")
                 m.set_mode("RTL")
                 drone_status("returning")
                 phase = "rtl"
             elif phase == "takeoff" and s.get("alt", 0) >= CRUISE_ALT_M * 0.95:
-                log("cruise alt reached, heading to dropoff")
+                report("Flying to the drop-off")
                 goto(*dest, CRUISE_ALT_M)
                 phase = "outbound"
             elif phase == "outbound" and dist_m(here, dest) < ARRIVE_RADIUS_M:
-                log("over dropoff, landing")
+                report("Over the drop-off: landing")
                 m.set_mode("LAND")
                 phase = "landing"
             elif phase == "landing" and not s.get("armed"):  # ArduPilot disarms itself after touchdown
                 set_status(ARRIVED)
                 drone_status("delivering")
+                report(f"Landed at the patient: waiting for the code (up to {OTP_TIMEOUT_S // 60} min)")
                 phase, t0 = "wait_otp", now
             elif phase == "wait_otp":
                 if now - last_poll >= 2:
@@ -891,13 +925,14 @@ def main():
                         if frames and frames.frame:
                             upload_photo(f"{oid}.jpg", frames.frame)  # who was at the door
                         box.latch(UNLOCKED_DEG, pump)
+                        report(f"Code correct: door unlocked for {DOOR_OPEN_S} s")
                         phase, t0 = "unlocked", now
                 if phase == "wait_otp" and now - t0 > OTP_TIMEOUT_S:
-                    log("OTP timeout, door stays locked")
+                    report("No code entered in time: door stays locked, flying home", "warn")
                     phase, t0 = "depart", now
             elif phase == "unlocked" and now - t0 > DOOR_OPEN_S:
                 # ponytail: no reed, so a flap held open past DOOR_OPEN_S is not detected; add a reed if that bites
-                log("door time up, re-locking")
+                report(f"Door locked: taking off in {STAND_CLEAR_S} s, stand clear")
                 box.latch(LOCKED_DEG, pump)
                 phase, t0 = "depart", now
             elif phase == "depart" and now - t0 > STAND_CLEAR_S:
@@ -908,16 +943,17 @@ def main():
                     t0 = now  # door ajar or pre-arm fail: retry after STAND_CLEAR_S, never fly open
             elif phase == "climb_home" and s.get("alt", 0) >= CRUISE_ALT_M * 0.9:
                 m.set_mode("RTL")
+                report("Returning home (RTL)")
                 phase = "rtl"
             elif phase == "rtl" and not s.get("armed"):
                 set_status(RETURNED)
                 drone_status("idle")
-                log("landed home + disarmed, mission complete")
+                report("Landed home: mission complete")
                 break
     except KeyboardInterrupt:
         if s.get("armed"):
             m.set_mode("RTL")
-        log("operator Ctrl+C in phase", phase)
+        report(f"Mission stopped by hand on the Pi (phase {phase})", "warn")
         # ponytail: bridge exits here; FC finishes RTL on its own, mark the order by hand
 
 

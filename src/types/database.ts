@@ -63,6 +63,10 @@ export interface Drone {
   heading_deg?: number | null;
   speed_ms?: number | null;
   fc_seen_at?: string | null;
+  // Last message from the Pi (supabase/add_drone_pi_message.sql)
+  pi_message?: string | null;
+  pi_message_level?: string | null;
+  pi_message_at?: string | null;
   created_at: string;
 }
 

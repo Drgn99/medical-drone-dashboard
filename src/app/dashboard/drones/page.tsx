@@ -7,7 +7,7 @@ import { AddDroneDialog } from "@/components/AddDroneDialog";
 import { EditDroneDialog } from "@/components/EditDroneDialog";
 import { ServoTestDialog } from "@/components/ServoTestDialog";
 import { DroneCameraDialog } from "@/components/DroneCameraDialog";
-import { BatteryBar, FcStatus, fcIsStale, shownStatus } from "@/components/FcStatus";
+import { BatteryBar, FcStatus, PiMessage, fcIsStale, shownStatus } from "@/components/FcStatus";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { missingLiveKitSettings } from "@/lib/livekit";
 import { DroneStatusBadge } from "@/components/StatusBadge";
@@ -82,6 +82,9 @@ export default async function DronesPage() {
                     </TableCell>
                     <TableCell>
                       <FcStatus drone={drone} now={now} />
+                      <div className="mt-1 max-w-64">
+                        <PiMessage drone={drone} />
+                      </div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {drone.weight_grams != null ? `${drone.weight_grams} g` : "—"}

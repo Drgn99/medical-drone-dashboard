@@ -20,13 +20,15 @@ import { CopyButton } from "@/components/CopyButton";
 import { ResendEmailButton } from "@/components/ResendEmailButton";
 import { LiveDroneMapDynamic } from "@/components/LiveDroneMapDynamic";
 import { OrderStatusSubscriber } from "@/components/OrderStatusSubscriber";
+import { AutoRefresh } from "@/components/AutoRefresh";
+import { PiMessage } from "@/components/FcStatus";
 import { SimulatorCommandCard } from "@/components/SimulatorCommandCard";
 import { DroneCameraFeed } from "@/components/DroneCameraFeed";
 import { getDroneCameraToken } from "@/lib/actions/drones";
 import { isLiveKitConfigured } from "@/lib/livekit";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getStatusLabel } from "@/lib/status";
-import type { Order, OrderStatus } from "@/types/database";
+import type { Drone, Order, OrderStatus } from "@/types/database";
 import { headers } from "next/headers";
 
 const TIMELINE: {
@@ -133,7 +135,7 @@ export default async function OrderDetailPage({
   const supabase = await createClient();
   const { data: order, error: orderError } = await supabase
     .from("orders")
-    .select("*, drones(name)")
+    .select("*, drones(*)")
     .eq("id", id)
     .eq("hospital_id", ctx.hospital.id)
     .single();
@@ -151,7 +153,11 @@ export default async function OrderDetailPage({
   const origin = `${proto}://${host}`;
   const trackingUrl = `${origin}/track/${order.id}`;
 
-  const typedOrder = order as Order & { drones: { name: string } | null };
+  const typedOrder = order as Order & { drones: Drone | null };
+  // While the drone works on this order, refresh so the Pi's messages show up.
+  const active = ["dispatched", "in_flight", "arrived", "delivered", "returning"].includes(
+    typedOrder.status
+  );
 
   // Bind server actions with the order ID
   const boundDispatch = dispatchOrder.bind(null, id);
@@ -160,6 +166,7 @@ export default async function OrderDetailPage({
   return (
     <div className="p-6 space-y-6">
       <OrderStatusSubscriber orderId={id} initialStatus={typedOrder.status} />
+      {active && <AutoRefresh />}
 
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -178,6 +185,11 @@ export default async function OrderDetailPage({
       <Card>
         <CardContent className="overflow-x-auto pt-6 pb-4">
           <StatusTimeline status={typedOrder.status as OrderStatus} />
+          {active && typedOrder.drones?.pi_message && (
+            <div className="mt-3 border-t pt-3">
+              <PiMessage drone={typedOrder.drones} />
+            </div>
+          )}
         </CardContent>
       </Card>
 

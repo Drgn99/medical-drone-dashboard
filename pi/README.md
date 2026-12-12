@@ -120,6 +120,13 @@ controller and motors are simulated.
    `sed -i '/^MAVLINK_CONNECT=/d' ~/drone.env` and restart. The mission log
    prints `flight controller: /dev/ttyAMA0` when it uses the real one.
 
+## Low test flights
+
+`CRUISE_ALT_M=3` in `~/drone.env` (then restart) flies missions at 3 m
+instead of 30 m (minimum 2 m). RTL climbs to the FC's `RTL_ALT` (cm), so set
+`RTL_ALT = 300` for the same test. Remove both before real deliveries: at
+3 m the straight line to the patient must be clear of trees, walls and people.
+
 ## Setting up a Pi from scratch
 
 1. Raspberry Pi Imager -> Raspberry Pi 5 -> Raspberry Pi OS (64-bit).
