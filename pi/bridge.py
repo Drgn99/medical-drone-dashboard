@@ -753,7 +753,8 @@ def run_pi_tool(kind):
         # systemd (Restart=always) starts it again ~5 s after it exits; no sudo needed
         return "done", "Restarting the drone program: back in about 10 s.", lambda: os._exit(0)
     if kind == "pi_reboot":
-        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
+        # allowed only if sudoers lets pi run exactly /usr/sbin/reboot without a password
+        if subprocess.run(["sudo", "-n", "-l", "/usr/sbin/reboot"], capture_output=True).returncode != 0:
             return "failed", ("The Pi needs permission to reboot from the website. On the Pi run once:\n"
                               "echo 'pi ALL=(root) NOPASSWD: /usr/sbin/reboot' | sudo tee /etc/sudoers.d/drone-reboot"), None
         return "done", "Rebooting the Pi: back online in about 1-2 minutes.", \
