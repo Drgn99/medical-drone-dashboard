@@ -68,6 +68,7 @@ interface TelemetryOverlay {
   alt: number;
   battery_pct: number;
   flight_mode: string | null;
+  seenAt: number; // ms: when this position was sent (first load) or received (live)
 }
 
 interface Props {
@@ -81,6 +82,17 @@ interface Props {
 }
 
 const TERMINAL_STATUSES = ["returned", "cancelled"];
+
+// In these statuses the Pi sends a position every second, so silence means the link is lost.
+const FLYING_STATUSES = ["in_flight", "returning"];
+const SIGNAL_LOST_MS = 15_000;
+
+function formatAge(ms: number) {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
 
 // ── Inner map controller ────────────────────────────────────────────────────
 
@@ -118,7 +130,7 @@ function MapController({
     }).addTo(map);
     polylineRef.current = polyline;
 
-    function updateDrone(row: Telemetry) {
+    function updateDrone(row: Telemetry, seenAt: number) {
       const pos: L.LatLngExpression = [row.lat, row.lng];
       const heading = row.heading_deg ?? 0;
 
@@ -140,6 +152,7 @@ function MapController({
         alt: row.alt,
         battery_pct: row.battery_pct,
         flight_mode: row.flight_mode,
+        seenAt,
       });
     }
 
@@ -165,14 +178,15 @@ function MapController({
       .from("telemetry")
       .select("*")
       .eq(filterCol, filterVal)
-      .order("recorded_at", { ascending: true })
-      .limit(100)
+      // Newest rows, so a long flight still opens on the drone's latest position
+      .order("recorded_at", { ascending: false })
+      .limit(1000)
       .then(({ data, error }) => {
         if (error) {
           console.error("telemetry fetch failed:", error);
         }
         if (data && data.length > 0) {
-          const rows = data as Telemetry[];
+          const rows = (data as Telemetry[]).reverse();
           // Draw entire path
           const latlngs = rows.map(
             (r) => [r.lat, r.lng] as L.LatLngExpression
@@ -181,7 +195,7 @@ function MapController({
 
           // Position drone at last known location
           const last = rows[rows.length - 1];
-          updateDrone(last);
+          updateDrone(last, new Date(last.recorded_at).getTime());
           fitBoundsOnce({ lat: last.lat, lng: last.lng });
         } else {
           // No telemetry
@@ -205,7 +219,7 @@ function MapController({
           },
           (payload) => {
             const row = payload.new as Telemetry;
-            updateDrone(row);
+            updateDrone(row, Date.now());
           }
         )
         .subscribe((status) => {
@@ -245,10 +259,12 @@ function batteryColor(pct: number): string {
 function Overlay({
   data,
   connected,
+  signalLost,
   fallbackStatus,
 }: {
   data: TelemetryOverlay | null;
   connected: boolean;
+  signalLost: boolean;
   fallbackStatus?: string;
 }) {
   const isTerminal = TERMINAL_STATUSES.includes(fallbackStatus ?? "");
@@ -264,7 +280,12 @@ function Overlay({
       ) : !data ? (
         <p className="text-xs text-muted-foreground">Waiting for telemetry…</p>
       ) : (
-        <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs">
+        <div
+          className={`grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs ${signalLost ? "opacity-60" : ""}`}
+        >
+          {signalLost && (
+            <span className="col-span-2 font-medium">Last known values</span>
+          )}
           <span className="text-muted-foreground">Speed</span>
           <span className="font-medium text-right">
             {data.speed_ms != null ? `${data.speed_ms.toFixed(1)} m/s` : "—"}
@@ -302,6 +323,18 @@ export default function LiveDroneMap({
 }: Props) {
   const [overlay, setOverlay] = useState<TelemetryOverlay | null>(null);
   const [connected, setConnected] = useState(false);
+  const [now, setNow] = useState(() => new Date().getTime());
+
+  const flying = FLYING_STATUSES.includes(fallbackStatus ?? "");
+  useEffect(() => {
+    if (!flying) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [flying]);
+
+  // While this browser itself is disconnected, silence says nothing about the drone.
+  const silentMs = overlay ? now - overlay.seenAt : 0;
+  const signalLost = flying && connected && silentMs > SIGNAL_LOST_MS;
 
   return (
     <div className="relative overflow-hidden rounded-xl border border-slate-200 h-[240px] sm:h-[320px] lg:h-[400px]">
@@ -337,9 +370,23 @@ export default function LiveDroneMap({
         />
       </MapContainer>
 
+      {signalLost && (
+        <div
+          role="alert"
+          className="absolute left-14 right-3 top-3 z-[1000] rounded-lg bg-red-600 px-3 py-2 text-sm text-white shadow-md"
+        >
+          <p className="font-semibold">Signal lost</p>
+          <p className="text-xs">
+            No data from the drone for {formatAge(silentMs)}. The map shows its last
+            known position.
+          </p>
+        </div>
+      )}
+
       <Overlay
         data={overlay}
         connected={connected}
+        signalLost={signalLost}
         fallbackStatus={fallbackStatus}
       />
     </div>
