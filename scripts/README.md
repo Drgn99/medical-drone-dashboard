@@ -53,3 +53,16 @@ Ctrl+C at any point returns the drone to idle and exits cleanly.
 7. When the drone arrives, enter the OTP code on the tracking page
 8. Watch the simulator log the OTP verification and begin the return flight
 9. Mission completes when the drone lands back at the hospital
+
+# Demo: the Pi fails in flight
+
+`npm run demo:pi-failure` creates an order named "DEMO - Pi failure" and flies
+it from A (the hospital) towards B with simulated data. Halfway, the Raspberry
+Pi overheats and all updates stop. The order never becomes `dispatched`, and
+the script refuses to start while the real Pi is online.
+
+Options (after `--`): `--from lat,lng`, `--to lat,lng`, `--fail-at 20..90`
+(percent of the way), `--order <orderId>` (an existing pending order).
+
+Afterwards run `npm run demo:pi-failure -- --reset <orderId>`: it cancels the
+order and sets the drone back to idle at the hospital.
