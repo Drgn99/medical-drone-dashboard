@@ -35,6 +35,8 @@ DISPATCHED, IN_FLIGHT, ARRIVED, DELIVERED, RETURNED = "dispatched", "in_flight",
 # --- Flight tuning knobs: test in SITL, then tune on the real airframe ---
 # Flight height in metres. Tests: CRUISE_ALT_M=3 in ~/drone.env (and RTL_ALT=300 on the FC: RTL climbs to RTL_ALT)
 CRUISE_ALT_M = max(2.0, float(os.environ.get("CRUISE_ALT_M", "").strip() or 30))
+# Furthest drop-off the Pi will fly to, straight line from where the drone stands. Tests: MAX_TRIP_M=50
+MAX_TRIP_M = float(os.environ.get("MAX_TRIP_M", "").strip() or 2000)
 ARRIVE_RADIUS_M = 3       # GPS is +-2 m on a good day, don't go lower
 OTP_TIMEOUT_S = 300       # no OTP -> door stays locked, fly home with the pouch
 DOOR_OPEN_S = 60          # after unlock: time for the recipient to lift the flap, take the pouch, let go
@@ -980,6 +982,12 @@ def main():
         fail("Pre-flight failed: no data from the forward LiDAR")
     if s.get("fix", 0) < 3:
         fail(f"Pre-flight failed: no 3D GPS fix (fix type {s.get('fix')}, {s.get('sats')} satellites)")
+    if "lat" not in s:
+        fail("Pre-flight failed: the flight controller has not sent a position yet")
+    trip = dist_m((s["lat"], s["lon"]), dest)
+    if trip > MAX_TRIP_M:
+        fail(f"Pre-flight failed: drop-off is {trip:.0f} m away, the limit is {MAX_TRIP_M:.0f} m (MAX_TRIP_M)")
+    log(f"drop-off is {trip:.0f} m away (limit {MAX_TRIP_M:.0f} m)")
     if 0 <= s.get("battery", -1) < MIN_BATTERY_PCT + 20:
         fail(f"Pre-flight failed: flight controller says battery {s['battery']}%, too low to start")
     by_volts = battery_pct(s) if BATTERY_CELLS else None  # the FC says ~100% for any pack it was powered on with

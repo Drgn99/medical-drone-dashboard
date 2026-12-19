@@ -36,6 +36,9 @@ interface Props {
   drone?: DronePosition | null;
 }
 
+/** Same limit as the Pi's MAX_TRIP_M: the Pi refuses further drop-offs at pre-flight. */
+const MAX_TRIP_M = Number(process.env.NEXT_PUBLIC_MAX_TRIP_M) || 2000;
+
 function distanceM(a: LatLng, b: LatLng) {
   const r = (d: number) => (d * Math.PI) / 180;
   const h =
@@ -162,6 +165,12 @@ export default function LocationPicker({
         <p className="text-xs text-amber-700">
           {drone.name} has no GPS fix right now: the grey dot is its last known
           position. Pick the drop-off outdoors once the Drones page shows a 3D fix.
+        </p>
+      )}
+      {marker && drone?.live && distanceM(drone, marker) > MAX_TRIP_M && (
+        <p className="text-xs font-medium text-red-700">
+          Too far: {Math.round(distanceM(drone, marker))} m. The drone refuses drop-offs
+          further than {MAX_TRIP_M} m and will not take off.
         </p>
       )}
       {marker ? (

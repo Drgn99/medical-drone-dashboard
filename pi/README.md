@@ -127,6 +127,10 @@ instead of 30 m (minimum 2 m). RTL climbs to the FC's `RTL_ALT` (cm), so set
 `RTL_ALT = 300` for the same test. Remove both before real deliveries: at
 3 m the straight line to the patient must be clear of trees, walls and people.
 
+`MAX_TRIP_M` (default 2000) is the furthest drop-off the Pi accepts, measured
+straight from where the drone stands. Further away, the pre-flight check
+fails and the website shows why. Use `MAX_TRIP_M=50` for tests.
+
 ## Setting up a Pi from scratch
 
 1. Raspberry Pi Imager -> Raspberry Pi 5 -> Raspberry Pi OS (64-bit).
