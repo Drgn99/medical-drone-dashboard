@@ -14,16 +14,29 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { usePiLive } from "@/lib/use-pi-live";
 import type { OrderStatus } from "@/types/database";
 
 interface Props {
   orderId: string;
   status: OrderStatus;
+  droneId: string | null;
+  /** The drone's heartbeat when the page opened: Dispatch needs its Raspberry Pi online. */
+  lastSeen: string | null;
+  initialPiLive: boolean;
   onDispatch: () => Promise<{ success: boolean; error?: string }>;
   onCancel: () => Promise<{ success: boolean; error?: string }>;
 }
 
-export function OrderActions({ status, onDispatch, onCancel }: Props) {
+export function OrderActions({
+  status,
+  droneId,
+  lastSeen,
+  initialPiLive,
+  onDispatch,
+  onCancel,
+}: Props) {
+  const piLive = usePiLive(status === "pending" ? droneId : null, lastSeen, initialPiLive);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
@@ -60,13 +73,13 @@ export function OrderActions({ status, onDispatch, onCancel }: Props) {
   if (isTerminal) return null;
 
   return (
-    <div className="flex gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       {status === "pending" && (
         <>
           <Button
             variant="default"
             onClick={() => setDispatchOpen(true)}
-            disabled={isPending}
+            disabled={isPending || !piLive}
           >
             <Send className="mr-2 size-4" />
             Dispatch
@@ -86,7 +99,10 @@ export function OrderActions({ status, onDispatch, onCancel }: Props) {
                 <AlertDialogCancel disabled={isPending}>
                   Cancel
                 </AlertDialogCancel>
-                <AlertDialogAction onClick={handleDispatch} disabled={isPending}>
+                <AlertDialogAction
+                  onClick={handleDispatch}
+                  disabled={isPending || !piLive}
+                >
                   {isPending && (
                     <Loader2 className="mr-2 size-4 animate-spin" />
                   )}
@@ -137,6 +153,12 @@ export function OrderActions({ status, onDispatch, onCancel }: Props) {
             </AlertDialogContent>
           </AlertDialog>
         </>
+      )}
+
+      {status === "pending" && droneId && !piLive && (
+        <p role="status" className="text-sm text-amber-700">
+          Raspberry Pi offline: this order can be dispatched once the drone is online.
+        </p>
       )}
     </div>
   );

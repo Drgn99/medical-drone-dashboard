@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getHospitalContext } from "@/lib/hospital";
 import { sendDispatchEmail } from "@/lib/email/send";
+import { piIsLive } from "@/lib/pi-live";
 
 const APP_URL =
   process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
@@ -111,6 +112,20 @@ export async function dispatchOrder(
     return { success: false, error: "Order is not pending" };
   if (!order.drone_id)
     return { success: false, error: "No drone assigned to this order" };
+
+  // Without its Pi the drone cannot receive the order, and would take off
+  // unexpectedly when the Pi comes back online.
+  const { data: drone, error: droneError } = await supabase
+    .from("drones")
+    .select("name, last_seen")
+    .eq("id", order.drone_id)
+    .single();
+  if (droneError || !drone) return { success: false, error: "Drone not found" };
+  if (!piIsLive(drone.last_seen, Date.now()))
+    return {
+      success: false,
+      error: `${drone.name}'s Raspberry Pi is offline. Switch it on and try again.`,
+    };
 
   const { error: updateError } = await supabase
     .from("orders")

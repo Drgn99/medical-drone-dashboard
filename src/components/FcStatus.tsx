@@ -1,8 +1,7 @@
 import { formatDistanceToNow } from "date-fns";
+import { PI_LIVE_MS as LIVE_MS, piIsLive } from "@/lib/pi-live";
 import type { Drone, DroneStatus } from "@/types/database";
 
-// The Pi sends the flight controller's state every 2–3 s; older than this = not connected.
-const LIVE_MS = 15_000;
 // The Pi's heartbeat is every 3 s; an idle drone not heard from for this long is shown as offline.
 const OFFLINE_MS = 60_000;
 
@@ -97,8 +96,7 @@ export function FcStatus({ drone, now }: { drone: FcDrone; now: number }) {
   const seen = new Date(drone.fc_seen_at);
   const live = !fcIsStale(drone, now);
   // The Pi reports the FC, so with the Pi off nothing is known about the FC.
-  const piOnline =
-    drone.last_seen != null && now - new Date(drone.last_seen).getTime() < LIVE_MS;
+  const piOnline = piIsLive(drone.last_seen, now);
   const ago = formatDistanceToNow(seen, { addSuffix: true });
   const fix = drone.gps_fix ?? 0;
   const power = [

@@ -26,6 +26,7 @@ import { SimulatorCommandCard } from "@/components/SimulatorCommandCard";
 import { DroneCameraFeed } from "@/components/DroneCameraFeed";
 import { getDroneCameraToken } from "@/lib/actions/drones";
 import { isLiveKitConfigured } from "@/lib/livekit";
+import { piIsLive } from "@/lib/pi-live";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getStatusLabel } from "@/lib/status";
 import type { Drone, Order, OrderStatus } from "@/types/database";
@@ -244,6 +245,9 @@ export default async function OrderDetailPage({
       <OrderActions
         orderId={id}
         status={typedOrder.status as OrderStatus}
+        droneId={typedOrder.drone_id}
+        lastSeen={typedOrder.drones?.last_seen ?? null}
+        initialPiLive={piIsLive(typedOrder.drones?.last_seen, new Date().getTime())}
         onDispatch={boundDispatch}
         onCancel={boundCancel}
       />
