@@ -200,8 +200,6 @@ export default async function OrderDetailPage({
         </CardContent>
       </Card>
 
-      {recording && <FlightRecording src={recording} />}
-
       {/* Live tracking map */}
       {typedOrder.drone_id &&
         ctx.hospital.latitude != null &&
@@ -234,6 +232,8 @@ export default async function OrderDetailPage({
             </CardContent>
           </Card>
         )}
+
+      {recording && <FlightRecording src={recording} />}
 
       {/* Camera feed */}
       <DroneCameraFeed

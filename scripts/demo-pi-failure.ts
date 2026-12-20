@@ -243,11 +243,11 @@ async function main() {
         patient_name: values.name,
         patient_email: "",
         otp_code: String(randomInt(100000, 1000000)), // required; with no email, nobody is notified
-        payload_description: "Demo data, not a real delivery",
+        payload_description: null,
         payload_weight_grams: 25,
         dropoff_lat: b.lat,
         dropoff_lng: b.lng,
-        dropoff_address: "Demo point B",
+        dropoff_address: "Point B",
         status: "pending",
       })
       .select("id")
