@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { requestHospitalAccess } from "@/lib/actions/staff";
+import { useRefresh } from "@/lib/use-refresh";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 export function RequestAccessForm() {
   const [name, setName] = useState("");
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
+  const { refresh } = useRefresh();
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -22,7 +22,7 @@ export function RequestAccessForm() {
       const result = await requestHospitalAccess({ full_name: name });
       if (result.success) {
         toast.success("Access requested");
-        router.refresh();
+        refresh();
       } else {
         toast.error(result.error ?? "Failed to submit request");
       }

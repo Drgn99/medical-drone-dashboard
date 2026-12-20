@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { useRefresh } from "@/lib/use-refresh";
 
 export function OrderStatusSubscriber({
   orderId,
@@ -11,8 +11,7 @@ export function OrderStatusSubscriber({
   orderId: string;
   initialStatus: string;
 }) {
-  const router = useRouter();
-  const [, startTransition] = useTransition();
+  const { refresh } = useRefresh();
   const statusRef = useRef(initialStatus);
 
   useEffect(() => {
@@ -32,9 +31,7 @@ export function OrderStatusSubscriber({
           const newStatus = (payload.new as { status?: string }).status;
           if (newStatus && newStatus !== statusRef.current) {
             statusRef.current = newStatus;
-            startTransition(() => {
-              router.refresh();
-            });
+            refresh();
           }
         }
       )
