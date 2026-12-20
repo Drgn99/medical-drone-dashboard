@@ -23,7 +23,9 @@ import { OrderStatusSubscriber } from "@/components/OrderStatusSubscriber";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { PiMessage } from "@/components/FcStatus";
 import { DroneCameraFeed } from "@/components/DroneCameraFeed";
+import { FlightRecording } from "@/components/FlightRecording";
 import { getDroneCameraToken } from "@/lib/actions/drones";
+import { getFlightRecording } from "@/lib/flight-recordings";
 import { isLiveKitConfigured } from "@/lib/livekit";
 import { piIsLive } from "@/lib/pi-live";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -159,6 +161,11 @@ export default async function OrderDetailPage({
     typedOrder.status
   );
 
+  // Only once the order is over: until then the page shows the drone live.
+  const recording = ["returned", "cancelled"].includes(typedOrder.status)
+    ? getFlightRecording(id)
+    : null;
+
   // Bind server actions with the order ID
   const boundDispatch = dispatchOrder.bind(null, id);
   const boundCancel = cancelOrder.bind(null, id);
@@ -193,6 +200,8 @@ export default async function OrderDetailPage({
         </CardContent>
       </Card>
 
+      {recording && <FlightRecording src={recording} />}
+
       {/* Live tracking map */}
       {typedOrder.drone_id &&
         ctx.hospital.latitude != null &&
@@ -201,7 +210,9 @@ export default async function OrderDetailPage({
         typedOrder.dropoff_lng != null && (
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm">Live Tracking</CardTitle>
+              <CardTitle className="text-sm">
+                {recording ? "Flight Path" : "Live Tracking"}
+              </CardTitle>
             </CardHeader>
             <CardContent>
               <LiveDroneMapDynamic
@@ -218,6 +229,7 @@ export default async function OrderDetailPage({
                 hospitalName={ctx.hospital.name}
                 dropoffAddress={typedOrder.dropoff_address}
                 fallbackStatus={typedOrder.status}
+                endedDisconnected={recording !== null}
               />
             </CardContent>
           </Card>

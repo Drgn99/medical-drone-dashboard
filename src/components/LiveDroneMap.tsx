@@ -79,6 +79,8 @@ interface Props {
   hospitalName?: string;
   dropoffAddress?: string | null;
   fallbackStatus?: string;
+  /** The flight is over and ended when the Pi disconnected, not with a landing it reported. */
+  endedDisconnected?: boolean;
 }
 
 const TERMINAL_STATUSES = ["returned", "cancelled"];
@@ -280,11 +282,13 @@ function Overlay({
   data,
   connected,
   signalLost,
+  endedDisconnected,
   fallbackStatus,
 }: {
   data: TelemetryOverlay | null;
   connected: boolean;
   signalLost: boolean;
+  endedDisconnected: boolean;
   fallbackStatus?: string;
 }) {
   const isTerminal = TERMINAL_STATUSES.includes(fallbackStatus ?? "");
@@ -295,7 +299,7 @@ function Overlay({
         <p className="text-xs text-amber-600 mb-1">Reconnecting…</p>
       )}
 
-      {isTerminal ? (
+      {isTerminal && !endedDisconnected ? (
         <p className="text-xs font-medium text-slate-600">Mission complete</p>
       ) : !data ? (
         <p className="text-xs text-muted-foreground">Waiting for telemetry…</p>
@@ -340,6 +344,7 @@ export default function LiveDroneMap({
   hospitalName,
   dropoffAddress,
   fallbackStatus,
+  endedDisconnected = false,
 }: Props) {
   const [overlay, setOverlay] = useState<TelemetryOverlay | null>(null);
   const [connected, setConnected] = useState(false);
@@ -406,10 +411,21 @@ export default function LiveDroneMap({
         </div>
       )}
 
+      {endedDisconnected && overlay && (
+        <div className="absolute left-14 right-3 top-3 z-[1000] rounded-lg bg-red-600 px-3 py-2 text-sm text-white shadow-md">
+          <p className="font-semibold">Signal lost</p>
+          <p className="text-xs">
+            The Raspberry Pi disconnected here. The map shows the drone&apos;s last known
+            position.
+          </p>
+        </div>
+      )}
+
       <Overlay
         data={overlay}
         connected={connected}
-        signalLost={signalLost}
+        signalLost={signalLost || endedDisconnected}
+        endedDisconnected={endedDisconnected}
         fallbackStatus={fallbackStatus}
       />
     </div>
