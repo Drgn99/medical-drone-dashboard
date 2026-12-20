@@ -116,7 +116,6 @@ function MapController({
   const map = useMap();
   const droneMarkerRef = useRef<L.Marker | null>(null);
   const polylineRef = useRef<L.Polyline | null>(null);
-  const hasFitBoundsRef = useRef(false);
 
   useEffect(() => {
     const isTerminal = TERMINAL_STATUSES.includes(fallbackStatus ?? "");
@@ -129,6 +128,28 @@ function MapController({
       opacity: 0.7,
     }).addTo(map);
     polylineRef.current = polyline;
+
+    // The flight's first position. A field test may start far from the hospital, so the
+    // map frames launch point + drop-off, not the hospital, once the drone has a position.
+    let launchMarker: L.CircleMarker | null = null;
+    function showLaunch(row: Telemetry) {
+      if (launchMarker) return;
+      launchMarker = L.circleMarker([row.lat, row.lng], {
+        radius: 6,
+        color: "#dc2626",
+        fillColor: "#ffffff",
+        fillOpacity: 1,
+      }).addTo(map);
+      launchMarker.bindPopup("Launch point");
+      map.fitBounds(
+        L.latLngBounds([
+          [row.lat, row.lng],
+          [dropoffLatLng.lat, dropoffLatLng.lng],
+        ]),
+        // A very short flight would otherwise fill the map with bare ground: keep roads in view
+        { padding: [48, 48], maxZoom: 19 }
+      );
+    }
 
     function updateDrone(row: Telemetry, seenAt: number) {
       const pos: L.LatLngExpression = [row.lat, row.lng];
@@ -156,18 +177,15 @@ function MapController({
       });
     }
 
-    function fitBoundsOnce(droneLatLng?: { lat: number; lng: number }) {
-      if (hasFitBoundsRef.current) return;
-      hasFitBoundsRef.current = true;
-      const points: L.LatLngExpression[] = [
-        [hospitalLatLng.lat, hospitalLatLng.lng],
-        [dropoffLatLng.lat, dropoffLatLng.lng],
-      ];
-      if (droneLatLng) {
-        points.push([droneLatLng.lat, droneLatLng.lng]);
-      }
-      const bounds = L.latLngBounds(points);
-      map.fitBounds(bounds, { padding: [48, 48] });
+    function fitHospitalAndDropoff() {
+      if (launchMarker) return; // a live position arrived first
+      map.fitBounds(
+        L.latLngBounds([
+          [hospitalLatLng.lat, hospitalLatLng.lng],
+          [dropoffLatLng.lat, dropoffLatLng.lng],
+        ]),
+        { padding: [48, 48] }
+      );
     }
 
     // Fetch initial telemetry
@@ -196,10 +214,10 @@ function MapController({
           // Position drone at last known location
           const last = rows[rows.length - 1];
           updateDrone(last, new Date(last.recorded_at).getTime());
-          fitBoundsOnce({ lat: last.lat, lng: last.lng });
+          showLaunch(rows[0]);
         } else {
           // No telemetry
-          fitBoundsOnce();
+          fitHospitalAndDropoff();
         }
       });
 
@@ -219,6 +237,7 @@ function MapController({
           },
           (payload) => {
             const row = payload.new as Telemetry;
+            showLaunch(row);
             updateDrone(row, Date.now());
           }
         )
@@ -238,6 +257,7 @@ function MapController({
         droneMarkerRef.current.remove();
         droneMarkerRef.current = null;
       }
+      launchMarker?.remove();
       polyline.remove();
       polylineRef.current = null;
     };
@@ -343,10 +363,13 @@ export default function LiveDroneMap({
         zoom={11}
         style={{ height: "100%", width: "100%" }}
         zoomControl={true}
+        maxZoom={21}
       >
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          maxNativeZoom={19}
+          maxZoom={21}
         />
         <Marker
           position={[hospitalLatLng.lat, hospitalLatLng.lng]}

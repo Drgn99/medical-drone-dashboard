@@ -22,7 +22,6 @@ import { LiveDroneMapDynamic } from "@/components/LiveDroneMapDynamic";
 import { OrderStatusSubscriber } from "@/components/OrderStatusSubscriber";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { PiMessage } from "@/components/FcStatus";
-import { SimulatorCommandCard } from "@/components/SimulatorCommandCard";
 import { DroneCameraFeed } from "@/components/DroneCameraFeed";
 import { getDroneCameraToken } from "@/lib/actions/drones";
 import { isLiveKitConfigured } from "@/lib/livekit";
@@ -193,9 +192,6 @@ export default async function OrderDetailPage({
           )}
         </CardContent>
       </Card>
-
-      {/* Simulator helper (demo only — visible for active orders) */}
-      <SimulatorCommandCard orderId={id} orderStatus={typedOrder.status} />
 
       {/* Live tracking map */}
       {typedOrder.drone_id &&

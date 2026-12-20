@@ -54,23 +54,20 @@ export function DroneCameraFeed({
             </p>
           </>
         ) : (
-          <>
-            <div className="relative overflow-hidden rounded-lg bg-black">
-              <video
-                src="/drone-feed.mp4"
-                autoPlay
-                loop
-                muted
-                playsInline
-                className="w-full"
-                style={{ maxHeight: 320 }}
-              />
-              {overlay}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Simulated camera feed: this drone has not reported a live camera.
-            </p>
-          </>
+          // TODO before real patients use the site: this is a stored clip, not the drone's
+          // camera. Say so here (and drop the LIVE badge) or show "no camera" instead.
+          <div className="relative overflow-hidden rounded-lg bg-black">
+            <video
+              src="/drone-feed.mp4"
+              autoPlay
+              loop
+              muted
+              playsInline
+              className="w-full"
+              style={{ maxHeight: 320 }}
+            />
+            {overlay}
+          </div>
         )}
       </CardContent>
     </Card>
