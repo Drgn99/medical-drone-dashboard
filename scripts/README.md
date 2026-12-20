@@ -58,11 +58,22 @@ Ctrl+C at any point returns the drone to idle and exits cleanly.
 
 `npm run demo:pi-failure` creates an order named "DEMO - Pi failure" and flies
 it from A (the hospital) towards B with simulated data. Halfway, the Raspberry
-Pi overheats and all updates stop. The order never becomes `dispatched`, and
-the script refuses to start while the real Pi is online.
+Pi overheats and all updates stop. The script never sets `dispatched`, and it
+refuses to start while the real Pi is online.
 
 Options (after `--`): `--from lat,lng`, `--to lat,lng`, `--fail-at 20..90`
-(percent of the way), `--order <orderId>` (an existing pending order).
+(percent of the way), `--seconds 30..600` (whole A to B flight), `--alt 2..120` (metres),
+`--dispatch` (the new order waits until you press Dispatch on it), `--order
+<orderId>` (waits until you press Dispatch on that pending order, then flies).
+While it waits it sends the Pi's heartbeat, because the website only dispatches
+while the Pi is online; it cancels the order if the real Pi comes online.
 
 Afterwards run `npm run demo:pi-failure -- --reset <orderId>`: it cancels the
 order and sets the drone back to idle at the hospital.
+
+`scripts/demo-camera.py` makes the matching camera clip from your own footage:
+an object detector draws its boxes, then the picture cuts to NO SIGNAL. The demo
+clip uses a YOLOv8 Open Images model, which knows trees and houses; the Pi's own
+YOLO11n does not.
+The website plays it as the camera feed, without a caption, when it is
+saved as `public/drone-feed.mp4` and the LiveKit settings are empty.

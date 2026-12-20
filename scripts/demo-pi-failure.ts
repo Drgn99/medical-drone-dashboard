@@ -7,28 +7,36 @@
  *   npm run demo:pi-failure                          new DEMO order, default A and B
  *   npm run demo:pi-failure -- --to 23.5870,58.4230  choose B (A with --from)
  *   npm run demo:pi-failure -- --fail-at 60          fail at 60% of the way (default 50)
- *   npm run demo:pi-failure -- --order <orderId>     use an existing pending order
+ *   npm run demo:pi-failure -- --order <orderId>     wait for Dispatch on a pending order, then fly it
+ *   npm run demo:pi-failure -- --dispatch            new DEMO order that waits for Dispatch
+ *   npm run demo:pi-failure -- --alt 3               flight height in metres (default 30)
+ *   npm run demo:pi-failure -- --seconds 90          length of the whole flight, with 7 s of take-off (default 60)
+ *   npm run demo:pi-failure -- --name "Patient 1"    name shown on the new order (default "DEMO - Pi failure")
  *   npm run demo:pi-failure -- --reset <orderId>     clean up: cancel order, drone idle
  *
- * The order never becomes "dispatched": that status makes a real Pi take off.
+ * "dispatched" makes a real Pi take off, so the script never sets it and refuses
+ * to start (or go on waiting for Dispatch) while the drone's real Pi is online.
  */
 
 import { config } from "dotenv";
 config({ path: ".env.local", quiet: true });
 
+import { randomInt } from "node:crypto";
 import { parseArgs } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 
 type Point = { lat: number; lng: number };
 
-const SECONDS = 60; // length of the full A to B flight; the failure cuts it short
-const CRUISE_ALT_M = 30;
-const CLIMB_S = 8;
+// Same timing as the camera clip (demo-camera.py): motors running on the ground, then
+// straight up, and only then towards B.
+const GROUND_S = 3;
+const CLIMB_S = 4;
+const TAKEOFF_S = GROUND_S + CLIMB_S;
 const WARNING_S = 8; // the Pi starts to overheat this long before it dies
 const OPEN_PAGE_S = 15;
+const DISPATCH_WAIT_MS = 15 * 60_000;
 const PI_ONLINE_MS = 60_000;
 const DEFAULT_B: Point = { lat: 23.587, lng: 58.423 };
-const DEMO_TAG = "[DEMO]";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const now = () => new Date().toISOString();
@@ -100,6 +108,31 @@ async function loadHospital(id: string): Promise<Point> {
   return { lat: data.latitude, lng: data.longitude };
 }
 
+/**
+ * Waits for the Dispatch button. The website only allows it while the Pi is online, so
+ * this sends the Pi's heartbeat meanwhile, and gives up if the real Pi starts sending too.
+ */
+async function waitForDispatch(orderId: string, droneId: string, stopped: () => boolean) {
+  const deadline = Date.now() + DISPATCH_WAIT_MS;
+  let beat: string | null = null;
+  for (let s = 0; !stopped(); s++) {
+    if (s % 3 === 0) {
+      const { data } = await supabase.from("drones").select("last_seen").eq("id", droneId).single();
+      if (beat && data && new Date(data.last_seen).getTime() !== new Date(beat).getTime()) {
+        await update("orders", orderId, { status: "cancelled" });
+        die("The real Raspberry Pi came online. The demo order is cancelled; switch the Pi off first.");
+      }
+      beat = now();
+      await update("drones", droneId, { last_seen: beat });
+    }
+    const { status } = await loadOrder(orderId);
+    if (status === "dispatched") return;
+    if (status !== "pending") die(`The order is now ${status}; nothing to fly`);
+    if (Date.now() > deadline) die("Dispatch was not pressed within 15 minutes. Run the script again.");
+    await sleep(1000);
+  }
+}
+
 /** A real Pi would overwrite the demo, and must not share a drone with it. */
 function refuseIfPiOnline(lastSeen: string | null) {
   if (lastSeen && Date.now() - new Date(lastSeen).getTime() < PI_ONLINE_MS) {
@@ -157,6 +190,10 @@ async function main() {
       from: { type: "string" },
       to: { type: "string" },
       "fail-at": { type: "string", default: "50" },
+      seconds: { type: "string", default: "60" },
+      alt: { type: "string", default: "30" },
+      dispatch: { type: "boolean", default: false },
+      name: { type: "string", default: "DEMO - Pi failure" },
     },
   });
 
@@ -164,6 +201,10 @@ async function main() {
 
   const failAt = Number(values["fail-at"]);
   if (!(failAt >= 20 && failAt <= 90)) die("--fail-at must be between 20 and 90 (percent)");
+  const seconds = Number(values.seconds);
+  if (!(seconds >= 30 && seconds <= 600)) die("--seconds must be between 30 and 600");
+  const cruiseAlt = Number(values.alt);
+  if (!(cruiseAlt >= 2 && cruiseAlt <= 120)) die("--alt must be between 2 and 120 (metres)");
   if (values.order && values.to) die("Use --to or --order, not both: the order has its own drop-off");
 
   // ── Order, drone, A and B ───────────────────────────────────────────────
@@ -199,8 +240,9 @@ async function main() {
       .insert({
         hospital_id: drone.hospital_id,
         drone_id: drone.id,
-        patient_name: "DEMO - Pi failure",
+        patient_name: values.name,
         patient_email: "",
+        otp_code: String(randomInt(100000, 1000000)), // required; with no email, nobody is notified
         payload_description: "Demo data, not a real delivery",
         payload_weight_grams: 25,
         dropoff_lat: b.lat,
@@ -231,23 +273,60 @@ async function main() {
   log(`  B: ${b.lat.toFixed(5)}, ${b.lng.toFixed(5)}`);
   log(`Open now:  /dashboard/orders/${id}`);
   log(`Patient:   /track/${id}`);
-  log(`Take-off in ${OPEN_PAGE_S} s (Ctrl+C stops and cleans up)`);
-  await sleep(OPEN_PAGE_S * 1000);
+  const say = (text: string, level = "info") => ({
+    pi_message: text,
+    pi_message_level: level,
+    pi_message_at: now(),
+  });
+  const heading = headingDeg(a, b);
+  // The drone waiting at A: without a position the map would show the hospital as the start.
+  const standAtA = async (mode: string) => {
+    const { error } = await supabase.from("telemetry").insert({
+      drone_id: drone.id,
+      order_id: id,
+      lat: a.lat,
+      lng: a.lng,
+      alt: 0,
+      battery_pct: 92,
+      speed_ms: 0,
+      heading_deg: heading,
+      flight_mode: mode,
+      recorded_at: now(),
+    });
+    if (error) throw new Error(`telemetry insert failed: ${error.message}`);
+  };
+  await standAtA("STABILIZE");
+  if (existing || values.dispatch) {
+    log("Ready. Press Dispatch on the order page (Ctrl+C stops and cleans up)");
+    await waitForDispatch(id, drone.id, () => stopping);
+    if (stopping) return;
+    for (const text of ["Order received: starting pre-flight checks", `Armed: taking off to ${cruiseAlt} m`]) {
+      log(`Pi: ${text}`);
+      await update("drones", drone.id, { ...say(text), last_seen: now() });
+      await standAtA("GUIDED"); // keeps the position fresh, so take-off does not flash "Signal lost"
+      await sleep(3000);
+      if (stopping) return;
+    }
+  } else {
+    log(`Take-off in ${OPEN_PAGE_S} s (Ctrl+C stops and cleans up)`);
+    await sleep(OPEN_PAGE_S * 1000);
+    if (!stopping) await standAtA("GUIDED");
+  }
   if (stopping) return;
 
   // ── Flight until the Pi dies ────────────────────────────────────────────
   await update("orders", id, { status: "in_flight" });
-  const heading = headingDeg(a, b);
-  const speed = trip / SECONDS;
-  const failTick = Math.round((SECONDS * failAt) / 100);
+  const speed = trip / (seconds - TAKEOFF_S);
+  const failTick = TAKEOFF_S + Math.round(((seconds - TAKEOFF_S) * failAt) / 100);
+  log(`The Pi fails in ${failTick} s`);
 
   for (let t = 0; t <= failTick; t++) {
     if (stopping) return;
     const tickStart = Date.now();
-    const f = t / SECONDS;
+    const f = Math.max(0, t - TAKEOFF_S) / (seconds - TAKEOFF_S);
     const lat = a.lat + (b.lat - a.lat) * f;
     const lng = a.lng + (b.lng - a.lng) * f;
-    const alt = Math.round(Math.min(1, t / CLIMB_S) * CRUISE_ALT_M * 10) / 10;
+    const alt = Math.round(Math.min(1, Math.max(0, t - GROUND_S) / CLIMB_S) * cruiseAlt * 10) / 10;
     const battery = Math.round(92 - 20 * f);
     const left = failTick - t;
 
@@ -258,7 +337,7 @@ async function main() {
       lng,
       alt,
       battery_pct: battery,
-      speed_ms: speed,
+      speed_ms: f > 0 ? speed : 0,
       heading_deg: heading,
       flight_mode: "GUIDED",
       recorded_at: now(),
@@ -266,7 +345,7 @@ async function main() {
     if (error) throw new Error(`telemetry insert failed: ${error.message}`);
 
     let message: { text: string; level: string } | null = null;
-    if (t === 0) message = { text: "Flying to the drop-off", level: "info" };
+    if (t === TAKEOFF_S) message = { text: "Flying to the drop-off", level: "info" };
     if (left === WARNING_S) message = { text: "Raspberry Pi is hot: 84°C", level: "warn" };
     if (left === 3) message = { text: "Raspberry Pi overheating: 97°C", level: "error" };
 
@@ -285,12 +364,8 @@ async function main() {
       flight_mode: "GUIDED",
       armed: true,
       heading_deg: Math.round(heading),
-      speed_ms: Math.round(speed * 10) / 10,
-      ...(message && {
-        pi_message: `${DEMO_TAG} ${message.text}`,
-        pi_message_level: message.level,
-        pi_message_at: now(),
-      }),
+      speed_ms: f > 0 ? Math.round(speed * 10) / 10 : 0,
+      ...(message && say(message.text, message.level)),
     });
 
     if (message) log(`Pi: ${message.text}`);
